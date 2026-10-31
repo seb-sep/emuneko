@@ -1,7 +1,9 @@
 mod audio;
 mod input;
+mod keys;
 mod kitty_gfx;
 mod render;
+mod term;
 
 use std::{
     io::{self, Write},
@@ -11,30 +13,18 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use crossterm::{
-    cursor,
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    execute, queue,
-    terminal::{self, ClearType},
-};
 use tetanes_core::{prelude::*, video::VideoFilter};
 
 use crate::audio::{Audio, Pacer, WavDump};
-use crate::input::{Button, InputBackend, KittyInput, LegacyInput, LegacyTiming};
-use crate::kitty_gfx::{KittyGfx, Transmit};
+use crate::input::{Button, Buttons, Command, InputState};
+use crate::keys::{Edge, KeyboardProtocol, TermEvent};
+use crate::kitty_gfx::{GfxQuery, KittyGfx, Transmit};
 use crate::render::{HalfBlock, Renderer, Source, Stats};
 
 const NES_W: usize = 256;
 const NES_H: usize = 240;
 /// NTSC NES frame rate.
 const NES_FPS: f64 = 60.0988;
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum InputMode {
-    Auto,
-    Kitty,
-    Legacy,
-}
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum RendererMode {
@@ -76,20 +66,6 @@ struct Args {
     /// Redraw every cell every frame instead of diffing (for comparison).
     #[arg(long)]
     no_diff: bool,
-
-    /// Keyboard input backend. `auto` uses the kitty keyboard protocol if the
-    /// terminal answers the support query, else the legacy timeout heuristic.
-    #[arg(long, value_enum, default_value_t = InputMode::Auto)]
-    input: InputMode,
-
-    /// Legacy input: ms a key stays held after a single press (must cover the
-    /// OS delay before auto-repeat). Default: derived from macOS key repeat settings.
-    #[arg(long, value_name = "MS")]
-    legacy_initial_ms: Option<u64>,
-
-    /// Legacy input: ms a key stays held after an auto-repeat event.
-    #[arg(long, value_name = "MS")]
-    legacy_repeat_ms: Option<u64>,
 
     /// Video backend. `auto` uses the kitty graphics protocol if the terminal
     /// answers its query, else half-block characters.
@@ -425,63 +401,63 @@ fn linearize(stream: &[u8], rows: usize) -> Vec<u8> {
 // Interactive mode
 // --------------------------------------------------------------------------
 
-struct TermGuard {
-    kitty: bool,
+/// The interactive terminal session: raw mode, alternate screen, kitty
+/// keyboard flags, and the renderer chosen by the startup probe. Dropping it
+/// (or panicking) restores the terminal.
+struct Session {
+    term: term::Terminal,
+    keyboard: Box<dyn KeyboardProtocol>,
     /// Set when using kitty graphics.
     gfx: Option<GfxChoice>,
-}
-
-impl TermGuard {
-    /// Enter raw mode + alternate screen and decide which input backend to use.
-    fn enter(mode: InputMode, renderer: RendererMode, transmit: TransmitMode) -> Result<Self> {
-        terminal::enable_raw_mode()?;
-        // Graphics probe first: it reads its own replies (up to the DA1
-        // sentinel) before crossterm's keyboard query below starts reading.
-        let gfx = detect_graphics(renderer, transmit)?;
-        let mut out = io::stdout();
-        execute!(
-            out,
-            terminal::EnterAlternateScreen,
-            cursor::Hide,
-            terminal::Clear(ClearType::All),
-            // Focus reports let us drop held keys when the window loses focus,
-            // since release events for keys let go elsewhere never arrive.
-            event::EnableFocusChange,
-        )?;
-        let kitty = match mode {
-            InputMode::Legacy => false,
-            InputMode::Kitty => true,
-            // Sends `CSI ? u` + a device-attributes query; supporting terminals
-            // answer the first one.
-            InputMode::Auto => matches!(terminal::supports_keyboard_enhancement(), Ok(true)),
-        };
-        if kitty {
-            use crossterm::event::{KeyboardEnhancementFlags as F, PushKeyboardEnhancementFlags};
-            execute!(
-                out,
-                PushKeyboardEnhancementFlags(
-                    // 1: unambiguous escape codes, 2: press/repeat/release,
-                    // 8: report plain text keys (WASD, ZX) as events too.
-                    F::DISAMBIGUATE_ESCAPE_CODES
-                        | F::REPORT_EVENT_TYPES
-                        | F::REPORT_ALL_KEYS_AS_ESCAPE_CODES
-                )
-            )?;
-        }
-        Ok(Self { kitty, gfx })
-    }
 }
 
 /// Kitty graphics transmission mode + cell size from `CSI 16 t` (if asked).
 type GfxChoice = (Transmit, Option<(u16, u16)>);
 
-fn detect_graphics(renderer: RendererMode, transmit: TransmitMode) -> Result<Option<GfxChoice>> {
-    if renderer == RendererMode::Halfblock {
-        return Ok(None);
+impl Session {
+    fn enter(renderer: RendererMode, transmit: TransmitMode) -> Result<Self> {
+        let term = term::Terminal::open().context("putting the terminal in raw mode")?;
+        // One probe for everything: graphics (unless forced off), the kitty
+        // keyboard query, and a DA1 sentinel.
+        let gfx_query = (renderer != RendererMode::Halfblock)
+            .then(|| GfxQuery::new(transmit == TransmitMode::Auto));
+        let replies = term.probe(
+            gfx_query.as_ref().map_or("", |q| q.text.as_str()),
+            Duration::from_millis(1000),
+        )?;
+        let gfx = gfx_query.and_then(|q| choose_graphics(q.finish(&replies), renderer, transmit));
+        if replies.kbd_flags.is_none() {
+            drop(term);
+            anyhow::bail!(
+                "this terminal doesn't support the kitty keyboard protocol ({}).\n\
+                 emuneko needs it for key press/release events. Terminals that support it \
+                 include kitty, Ghostty, foot, Alacritty (0.13+) and WezTerm \
+                 (with enable_kitty_keyboard = true).",
+                if replies.da1 {
+                    "no reply to CSI ? u"
+                } else {
+                    "no reply to any query"
+                }
+            );
+        }
+        let keyboard: Box<dyn KeyboardProtocol> = Box::new(keys::Kitty::default());
+        term.enter_screen()?;
+        term.push_kbd_flags(keyboard.flags())?;
+        Ok(Self {
+            term,
+            keyboard,
+            gfx,
+        })
     }
-    let probe = kitty_gfx::probe(transmit == TransmitMode::Auto, Duration::from_millis(1000))?;
+}
+
+fn choose_graphics(
+    probe: kitty_gfx::Probe,
+    renderer: RendererMode,
+    transmit: TransmitMode,
+) -> Option<GfxChoice> {
     if renderer == RendererMode::Auto && !probe.graphics {
-        return Ok(None);
+        return None;
     }
     let t = match transmit {
         TransmitMode::Shm => Transmit::Shm,
@@ -489,30 +465,19 @@ fn detect_graphics(renderer: RendererMode, transmit: TransmitMode) -> Result<Opt
         TransmitMode::Auto if probe.shm => Transmit::Shm,
         TransmitMode::Auto => Transmit::Direct,
     };
-    Ok(Some((t, probe.cell_px)))
+    Some((t, probe.cell_px))
 }
 
-impl Drop for TermGuard {
+impl Drop for Session {
     fn drop(&mut self) {
-        restore_terminal(self.kitty);
+        restore_terminal();
     }
 }
 
-fn restore_terminal(kitty: bool) {
-    let mut out = io::stdout();
-    // Delete our kitty image (if any) and unlink pending shm objects.
-    let _ = out.write_all(&kitty_gfx::shutdown());
-    if kitty {
-        let _ = execute!(out, crossterm::event::PopKeyboardEnhancementFlags);
-    }
-    let _ = execute!(
-        out,
-        event::DisableFocusChange,
-        crossterm::style::ResetColor,
-        cursor::Show,
-        terminal::LeaveAlternateScreen
-    );
-    let _ = terminal::disable_raw_mode();
+/// Delete our kitty image (if any), unlink pending shm objects, then undo the
+/// terminal setup. Safe to call more than once (Drop + panic hook).
+fn restore_terminal() {
+    term::teardown(&kitty_gfx::shutdown());
 }
 
 fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
@@ -533,16 +498,15 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         None => deck.set_headless_mode(HeadlessMode::NO_AUDIO),
     }
 
-    let guard = TermGuard::enter(args.input, args.renderer, args.kitty_transmit)?;
-    let kitty = guard.kitty;
+    let mut session = Session::enter(args.renderer, args.kitty_transmit)?;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_terminal(kitty);
+        restore_terminal();
         default_hook(info);
     }));
 
     let (y0, h) = crop_rect(args);
-    let mut hb: Box<dyn Renderer> = match guard.gfx {
+    let mut hb: Box<dyn Renderer> = match session.gfx {
         Some((t, cell_px)) => Box::new(KittyGfx::new(
             t,
             args.integer_scale,
@@ -551,20 +515,17 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         )),
         None => Box::new(HalfBlock::new(args.integer_scale)),
     };
-    let mut input: Box<dyn InputBackend> = if kitty {
-        Box::new(KittyInput::default())
-    } else {
-        Box::new(LegacyInput::new(LegacyTiming::detect(
-            args.legacy_initial_ms,
-            args.legacy_repeat_ms,
-        )))
-    };
-    let input_label = input.label();
+    let mut input = InputState::default();
+    let input_label = session.keyboard.label();
     let mut stdout = io::stdout().lock();
+    let mut tty_bytes = Vec::new();
+    let mut events = Vec::new();
 
     let mut need_clear = true;
+    let mut last_size = (0, 0);
     let mut paused = false;
     let mut show_stats = true;
+    let mut pad = Buttons::default();
 
     // Rolling stats.
     let mut win_start = Instant::now();
@@ -579,40 +540,50 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
 
     'main: loop {
         // ---- input ----
-        while event::poll(Duration::ZERO)? {
-            match event::read()? {
-                Event::Key(k) => {
-                    let ctrl_c =
-                        k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
-                    if k.kind == KeyEventKind::Press {
-                        match k.code {
-                            KeyCode::Esc | KeyCode::Char('q') => break 'main,
-                            _ if ctrl_c => break 'main,
-                            KeyCode::Char('p') => {
+        tty_bytes.clear();
+        if !session.term.tty.read_available(&mut tty_bytes)? {
+            break 'main; // terminal went away
+        }
+        events.clear();
+        session
+            .keyboard
+            .decode(&tty_bytes, Instant::now(), &mut events);
+        for ev in &events {
+            match ev {
+                TermEvent::Focus(false) => input.release_all(),
+                TermEvent::Focus(true) => {}
+                TermEvent::Key(k) => match input::command(k) {
+                    Some(cmd) => {
+                        if k.edge != Edge::Down {
+                            continue;
+                        }
+                        match cmd {
+                            Command::Quit => break 'main,
+                            Command::Pause => {
                                 paused = !paused;
                                 pacer.set_paused(paused);
                             }
-                            KeyCode::Char('r') => {
+                            Command::Reset => {
                                 deck.reset(ResetKind::Soft);
                                 pacer.clear();
                             }
-                            KeyCode::Tab => {
+                            Command::ToggleStats => {
                                 show_stats = !show_stats;
                                 need_clear = true;
                             }
-                            _ => {}
                         }
                     }
-                    input.on_key(&k, Instant::now());
-                }
-                Event::Resize(..) => need_clear = true,
-                Event::FocusLost => input.clear(),
-                _ => {}
+                    None => input.apply(k),
+                },
             }
         }
 
         // ---- layout ----
-        let (tc, tr) = terminal::size()?;
+        let (tc, tr) = term::size();
+        if (tc, tr) != last_size {
+            last_size = (tc, tr);
+            need_clear = true;
+        }
         let status_rows = usize::from(show_stats);
         hb.layout(
             tc as usize,
@@ -621,20 +592,17 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             h,
         );
         if need_clear {
-            queue!(
-                stdout,
-                crossterm::style::ResetColor,
-                terminal::Clear(ClearType::All)
-            )?;
+            write!(stdout, "{}{}", term::SGR_RESET, term::CLEAR_SCREEN)?;
             hb.invalidate();
             need_clear = false;
         }
 
         // ---- emulate ----
-        let now = Instant::now();
+        // Sampled even while paused, so taps made during a pause don't fire later.
+        let sampled = input.sample();
         if !paused {
-            let held = input.held(now);
-            apply_buttons(deck, |b| held.contains(b));
+            pad = sampled;
+            apply_buttons(deck, |b| pad.contains(b));
             let _ = deck.clock_frame()?;
             pacer.push(deck.audio_samples());
             win_frames += 1;
@@ -661,19 +629,19 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
                     " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
-                    input.held(Instant::now()).display(),
+                    pad.display(),
                     pacer.label(),
                     last.bytes,
                     hb.detail(&last),
                     if paused { " | PAUSED" } else { "" },
                 );
                 let line: String = line.chars().take(tc as usize).collect();
-                queue!(
+                write!(
                     stdout,
-                    cursor::MoveTo(0, tr.saturating_sub(1)),
-                    crossterm::style::ResetColor,
-                    terminal::Clear(ClearType::CurrentLine),
-                    crossterm::style::Print(line)
+                    "{}{}{}{line}",
+                    term::move_to(0, tr.saturating_sub(1)),
+                    term::SGR_RESET,
+                    term::CLEAR_LINE,
                 )?;
             }
             stdout.flush()?;
@@ -699,6 +667,6 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
     }
 
     drop(stdout);
-    drop(guard);
+    drop(session);
     Ok(())
 }

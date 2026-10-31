@@ -28,27 +28,34 @@ this crate is only the terminal frontend (video + input + audio output + frame p
 
 ## Input
 
-Two keyboard backends (`src/input.rs`), picked with `--input auto|kitty|legacy`:
+emuneko requires the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+for real press/release events, and exits with an explanation if the terminal
+doesn't answer its support query (`CSI ? u`). Supported by kitty, Ghostty,
+foot, Alacritty (0.13+), WezTerm (with `enable_kitty_keyboard = true`) and
+others.
 
-- **kitty** — enables the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
-  (flags 1 | 2 | 8: disambiguate, report press/repeat/release, report text keys
-  as events). Key state is exact. Supported by kitty, Ghostty, WezTerm, iTerm2,
-  Alacritty, foot, Rio, Warp, Windows Terminal, and others.
-- **legacy** — plain terminal input, which only reports presses plus OS
-  auto-repeat. A key counts as held until its events go quiet: a long window
-  after the first press (to cover the delay before auto-repeat starts), then a
-  short one once repeats arrive. On macOS the windows are derived from
-  `defaults read -g InitialKeyRepeat/KeyRepeat` (+ slack); override with
-  `--legacy-initial-ms` / `--legacy-repeat-ms`. Limitations: taps last the
-  whole initial window, releases lag by the repeat window, and since the OS
-  only repeats the most recent key, holding Right while tapping Jump drops Right.
-- **auto** (default) — sends the kitty support query (`CSI ? u`) and uses kitty
-  if the terminal answers, otherwise legacy.
+There is no TUI library: `src/term.rs` handles raw mode, the alternate screen,
+window size and a single startup probe (graphics queries, `CSI ? u`, then a
+DA1 sentinel), and `src/keys.rs` decodes kitty key events into emuneko's own
+types.
 
-Both backends track physical keys, so holding Right + D and releasing one keeps
-the D-pad held. Focus-change reporting is enabled, and losing focus clears all
-held keys (release events for keys let go in another window never arrive).
-The status line shows the active backend and the currently held buttons.
+- **Flags** 1 | 2 | 4 | 8 (`CSI > 15 u`): disambiguate, report
+  press/repeat/release, report alternate keys, report every key (including
+  Enter/Tab/Backspace and bare modifiers) as an escape code. Popped on exit
+  (before leaving the alternate screen, since kitty keeps one flag stack per screen).
+- **Physical keys**: bindings use the *base layout key* (the key's position on
+  a US layout) when the terminal sends one, so WASD and Z/X keep their shape on
+  AZERTY, Dvorak, etc. Without it, the key code is used.
+- **Edges only**: the decoder emits key down/up; key repeat is dropped.
+- **Per-frame sampling** (`src/input.rs`): a button counts as pressed for a
+  frame if its key is held, or was pressed since the previous frame, so a tap
+  shorter than one frame still reaches the game.
+
+Physical keys are tracked rather than buttons, so holding Right + D and
+releasing one keeps the D-pad held. Focus-change reporting is enabled, and
+losing focus clears all held keys (release events for keys let go in another
+window never arrive). Hotkeys (`q`/Esc/Ctrl-C quit, `p` pause, `r` reset, Tab
+status line) never reach the pad. The status line shows the held buttons.
 
 | NES | Keys |
 |---|---|
@@ -56,7 +63,7 @@ The status line shows the active backend and the currently held buttons.
 | A | X / K |
 | B | Z / J |
 | Start | Enter |
-| Select | Space / Backspace / Shift (kitty only) |
+| Select | Space / Backspace / Shift |
 
 `P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
 
@@ -130,9 +137,10 @@ display is irrelevant).
 `src/kitty_gfx.rs`. With `--renderer auto`, startup sends the graphics query
 action (`a=q`, once with `t=d` and once with `t=s` pointing at a 1×1 shm
 object) plus `CSI 16 t` (only if `TIOCGWINSZ` has no pixel size), followed by a
-DA1 `CSI c` sentinel. Replies are read straight from the tty up to the DA1
-answer, *before* the kitty keyboard query, so neither query swallows the
-other's reply. No answer before DA1 → half-block.
+DA1 `CSI c` sentinel, in the same probe as the kitty keyboard query. Replies
+are read straight from the tty, byte by byte, up to the DA1 answer, so key
+presses that follow stay queued for the key decoder. No graphics answer before
+DA1 → half-block.
 
 - **Frames**: 24-bit RGB (`f=24`), re-transmitted every frame with `a=T` and a
   fixed image id + placement id. Re-transmitting an id atomically replaces the
@@ -181,15 +189,16 @@ frames sent vs. skipped as unchanged).
 ### Tests
 
 ```sh
-cargo test                                         # input, audio/pacing, kitty encoder unit tests
+cargo test                                         # key decoder, input, probe, audio/pacing, kitty encoder unit tests
 python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
 python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics
 python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset
 ```
 
 The pty tests play the terminal. `pty_input_test.py` answers (or ignores) the
-kitty keyboard query, sends kitty / legacy key sequences, and checks the `pad:`
-field on the status line. `pty_kitty_test.py` impersonates kitty: it answers the
+kitty keyboard query, sends kitty key sequences (including AZERTY base-layout
+keys and sub-frame taps), checks the `pad:` field on the status line, and checks
+the error exit on terminals without the protocol. `pty_kitty_test.py` impersonates kitty: it answers the
 graphics query, `CSI 16 t` and DA1, reads shm frames like kitty does (open,
 check size, unlink) or reassembles chunked direct frames, and checks renderer
 selection, escape structure (`a=T`, id reuse, `q=2`, sync output, chunking),
