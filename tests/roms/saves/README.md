@@ -49,6 +49,9 @@ Sources: `common.h` (report, pattern, screen), `sram.c`, `flash.c`
 logo is left blank on purpose, so the ROMs only boot in emulators with an
 HLE BIOS, like emuneko's default.
 
+To write a new test ROM, see
+[docs/gba-test-roms.md](../../../docs/gba-test-roms.md).
+
 ## License
 
 The source and the ROMs were written for emuneko and are dedicated to the
