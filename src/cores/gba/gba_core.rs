@@ -312,6 +312,80 @@ impl GbaCore {
     }
 }
 
+/// Hooks for the in-crate save tests (`tests_roms`).
+#[cfg(test)]
+impl GbaCore {
+    /// A 32-bit read through the bus, as the CPU sees it.
+    pub fn bus_read32(&self, addr: u32) -> u32 {
+        let c = self.core.as_ptr();
+        // SAFETY: the core is alive; bus reads have no side effects on RAM.
+        unsafe { (*c).busRead32.unwrap()(c, addr) }
+    }
+
+    pub fn save_writes(&self) -> u64 {
+        self.save_status.writes.get()
+    }
+
+    pub fn save_error(&self) -> Option<String> {
+        self.save_status.error.borrow().clone()
+    }
+
+    /// Give the cart an RTC, like mGBA's table does for Pokémon. Reads the
+    /// existing save's RTC trailer, if any.
+    pub fn force_rtc(&mut self) {
+        let o = m::GBACartridgeOverride {
+            id: [0; 4],
+            savetype: m::SavedataType_SAVEDATA_AUTODETECT,
+            hardware: m::GBAHardwareDevice_HW_RTC as c_int,
+            idleLoop: u32::MAX, // IDLE_LOOP_NONE
+            mirroring: false,
+            vbaBugCompat: false,
+        };
+        // SAFETY: the core is alive; the override is read during the call.
+        unsafe { m::GBAOverrideApply(self.gba(), &o) };
+    }
+
+    /// The RTC registers as mGBA holds them: 7 time bytes and control.
+    pub fn rtc_regs(&self) -> [u8; 8] {
+        // SAFETY: plain field reads.
+        unsafe {
+            let rtc = &(*self.gba()).memory.hw.rtc;
+            let mut r = [0u8; 8];
+            r[..7].copy_from_slice(&rtc.time);
+            r[7] = rtc.control;
+            r
+        }
+    }
+
+    pub fn save_state(&mut self, flags: u32) -> Vec<u8> {
+        let c = self.core.as_ptr();
+        // SAFETY: a memory VFile we create, use and close here.
+        unsafe {
+            let vf = m::VFileMemChunk(ptr::null(), 0);
+            assert!(m::mCoreSaveStateNamed(c, vf, flags as c_int), "save state");
+            let n = (*vf).size.unwrap()(vf) as usize;
+            let mut out = vec![0u8; n];
+            (*vf).seek.unwrap()(vf, 0, libc::SEEK_SET);
+            assert_eq!(
+                (*vf).read.unwrap()(vf, out.as_mut_ptr().cast(), n),
+                n as isize
+            );
+            (*vf).close.unwrap()(vf);
+            out
+        }
+    }
+
+    pub fn load_state(&mut self, state: &[u8], flags: u32) {
+        let c = self.core.as_ptr();
+        // SAFETY: VFileMemChunk copies `state`; closed here.
+        unsafe {
+            let vf = m::VFileMemChunk(state.as_ptr().cast(), state.len());
+            assert!(m::mCoreLoadStateNamed(c, vf, flags as c_int), "load state");
+            (*vf).close.unwrap()(vf);
+        }
+    }
+}
+
 impl Core for GbaCore {
     type Button = GbaButton;
 

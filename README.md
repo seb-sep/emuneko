@@ -67,7 +67,8 @@ src/
 │       ├── mod.rs        GbaButton
 │       ├── gba_core.rs   GbaCore (mGBA behind the Core trait)
 │       ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
-│       └── vfile.rs      SaveFile: our VFile for mGBA, atomic .sav writes
+│       ├── vfile.rs      SaveFile: our VFile for mGBA, atomic .sav writes
+│       └── tests_roms.rs save tests driven by tests/roms/saves
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
 │   ├── halfblock.rs   ▀ truecolor renderer
@@ -85,6 +86,7 @@ src/
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen; `mgba/` is the submodule
 tests/gba.rs           headless GBA tests (PNG dumps, .sav round trip, WAV, errors)
 tests/roms/flashcount/ tiny public-domain GBA test ROMs and their source
+tests/roms/saves/      public-domain save test ROMs (SRAM, flash, EEPROM) in C
 ```
 
 ## Cores
@@ -352,6 +354,11 @@ addressing, and an autodetected Flash 512 Kbit grows to 1 Mbit on the first
 bank switch; the file grows with them. `R` (reset) keeps the save and
 re-applies the chosen type.
 
+`tests/roms/saves/` has homebrew test ROMs for each save type (see its
+README); `cargo test` runs them headless through the core, covering new
+saves, reloads, growth, a crash right after a save, write failures, save
+states and the RTC block.
+
 ## Audio
 
 `src/audio/`. We open the default output device with its default config
@@ -455,7 +462,7 @@ frames sent vs. skipped as unchanged).
 ### Tests
 
 ```sh
-cargo test                                         # unit tests + tests/gba.rs (headless GBA: PNG, .sav round trip, WAV)
+cargo test                                         # unit tests, GBA save-ROM tests, tests/gba.rs (headless GBA: PNG, .sav, WAV)
 cargo test --workspace                             # also crates/mgba-sys's struct-layout check
 python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
 python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics (also takes a .gba)

@@ -13,6 +13,9 @@
 //! existing file's size, mGBA's built-in per-game override table (applied by
 //! reset), the ROM's library ID string (`FLASH1M_V…` etc.), else mGBA's
 //! autodetection on first access.
+//!
+//! `tests_roms` drives the homebrew ROMs in `tests/roms/saves` through
+//! every save type, growth path, crash, write failure and save state.
 
 use crate::input::PadButton;
 use crate::named::named_enum;
@@ -86,6 +89,8 @@ impl PadButton for GbaButton {
 mod gba_core;
 #[cfg(feature = "gba")]
 mod save_type;
+#[cfg(all(test, feature = "gba"))]
+mod tests_roms;
 #[cfg(feature = "gba")]
 mod vfile;
 
