@@ -17,13 +17,20 @@ use crossterm::{
 };
 use tetanes_core::{prelude::*, video::VideoFilter};
 
-use crate::input::{Button, InputState};
+use crate::input::{Button, InputBackend, KittyInput, LegacyInput, LegacyTiming};
 use crate::render::{HalfBlock, Source, Stats};
 
 const NES_W: usize = 256;
 const NES_H: usize = 240;
 /// NTSC NES frame rate.
 const NES_FPS: f64 = 60.0988;
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum InputMode {
+    Auto,
+    Kitty,
+    Legacy,
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -51,6 +58,20 @@ struct Args {
     /// Redraw every cell every frame instead of diffing (for comparison).
     #[arg(long)]
     no_diff: bool,
+
+    /// Keyboard input backend. `auto` uses the kitty keyboard protocol if the
+    /// terminal answers the support query, else the legacy timeout heuristic.
+    #[arg(long, value_enum, default_value_t = InputMode::Auto)]
+    input: InputMode,
+
+    /// Legacy input: ms a key stays held after a single press (must cover the
+    /// OS delay before auto-repeat). Default: derived from macOS key repeat settings.
+    #[arg(long, value_name = "MS")]
+    legacy_initial_ms: Option<u64>,
+
+    /// Legacy input: ms a key stays held after an auto-repeat event.
+    #[arg(long, value_name = "MS")]
+    legacy_repeat_ms: Option<u64>,
 
     /// Headless: run N frames, print the final frame as ANSI to stdout, print
     /// bandwidth stats to stderr, and exit. Useful for screenshots/benchmarks.
@@ -268,51 +289,61 @@ fn linearize(stream: &[u8], rows: usize) -> Vec<u8> {
 // --------------------------------------------------------------------------
 
 struct TermGuard {
-    enhanced_keys: bool,
+    kitty: bool,
 }
 
 impl TermGuard {
-    fn enter() -> Result<Self> {
+    /// Enter raw mode + alternate screen and decide which input backend to use.
+    fn enter(mode: InputMode) -> Result<Self> {
         terminal::enable_raw_mode()?;
         let mut out = io::stdout();
         execute!(
             out,
             terminal::EnterAlternateScreen,
             cursor::Hide,
-            terminal::Clear(ClearType::All)
+            terminal::Clear(ClearType::All),
+            // Focus reports let us drop held keys when the window loses focus,
+            // since release events for keys let go elsewhere never arrive.
+            event::EnableFocusChange,
         )?;
-        // The kitty keyboard protocol gives real key-release events, which a
-        // game needs to know whether a button is *held*. Fall back to a
-        // timeout-based heuristic on terminals that don't support it.
-        let enhanced_keys = matches!(terminal::supports_keyboard_enhancement(), Ok(true));
-        if enhanced_keys {
+        let kitty = match mode {
+            InputMode::Legacy => false,
+            InputMode::Kitty => true,
+            // Sends `CSI ? u` + a device-attributes query; supporting terminals
+            // answer the first one.
+            InputMode::Auto => matches!(terminal::supports_keyboard_enhancement(), Ok(true)),
+        };
+        if kitty {
             use crossterm::event::{KeyboardEnhancementFlags as F, PushKeyboardEnhancementFlags};
             execute!(
                 out,
                 PushKeyboardEnhancementFlags(
+                    // 1: unambiguous escape codes, 2: press/repeat/release,
+                    // 8: report plain text keys (WASD, ZX) as events too.
                     F::DISAMBIGUATE_ESCAPE_CODES
                         | F::REPORT_EVENT_TYPES
                         | F::REPORT_ALL_KEYS_AS_ESCAPE_CODES
                 )
             )?;
         }
-        Ok(Self { enhanced_keys })
+        Ok(Self { kitty })
     }
 }
 
 impl Drop for TermGuard {
     fn drop(&mut self) {
-        restore_terminal(self.enhanced_keys);
+        restore_terminal(self.kitty);
     }
 }
 
-fn restore_terminal(enhanced: bool) {
+fn restore_terminal(kitty: bool) {
     let mut out = io::stdout();
-    if enhanced {
+    if kitty {
         let _ = execute!(out, crossterm::event::PopKeyboardEnhancementFlags);
     }
     let _ = execute!(
         out,
+        event::DisableFocusChange,
         crossterm::style::ResetColor,
         cursor::Show,
         terminal::LeaveAlternateScreen
@@ -321,17 +352,25 @@ fn restore_terminal(enhanced: bool) {
 }
 
 fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
-    let guard = TermGuard::enter()?;
-    let enhanced = guard.enhanced_keys;
+    let guard = TermGuard::enter(args.input)?;
+    let kitty = guard.kitty;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_terminal(enhanced);
+        restore_terminal(kitty);
         default_hook(info);
     }));
 
     let (y0, h) = crop_rect(args);
     let mut hb = HalfBlock::new(args.integer_scale);
-    let mut input = InputState::new(guard.enhanced_keys);
+    let mut input: Box<dyn InputBackend> = if kitty {
+        Box::new(KittyInput::default())
+    } else {
+        Box::new(LegacyInput::new(LegacyTiming::detect(
+            args.legacy_initial_ms,
+            args.legacy_repeat_ms,
+        )))
+    };
+    let input_label = input.label();
     let mut stdout = io::stdout().lock();
 
     let frame_dur = Duration::from_secs_f64(1.0 / NES_FPS);
@@ -371,7 +410,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                             _ => {}
                         }
                     }
-                    input.on_key(&k);
+                    input.on_key(&k, Instant::now());
                 }
                 Event::Resize(..) => need_clear = true,
                 Event::FocusLost => input.clear(),
@@ -402,7 +441,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         let now = Instant::now();
         if !paused {
             let held = input.held(now);
-            apply_buttons(deck, |b| held.contains(&b));
+            apply_buttons(deck, |b| held.contains(b));
             let _ = deck.clock_frame()?;
             win_frames += 1;
         }
@@ -428,15 +467,11 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             if show_stats {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
-                    " {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {}/{} cells | render {render_ms:.2} ms | {iw}x{ih} cells | keys: {}{}",
+                    " input: {input_label} | pad: {:<10} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {}/{} cells | render {render_ms:.2} ms | {iw}x{ih}{}",
+                    input.held(Instant::now()).display(),
                     last.bytes,
                     last.cells_changed,
                     last.cells_total,
-                    if input.enhanced() {
-                        "kitty (press/release)"
-                    } else {
-                        "legacy (timeout)"
-                    },
                     if paused { " | PAUSED" } else { "" },
                 );
                 let line: String = line.chars().take(tc as usize).collect();

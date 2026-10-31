@@ -26,11 +26,27 @@ this crate is only the terminal frontend (video + input + frame pacing).
 
 ## Input
 
-Terminals usually only report key presses, not releases. If the terminal
-supports the kitty keyboard protocol (kitty, Ghostty, WezTerm, foot, recent
-iTerm2…), real press/release events are used. Otherwise a key counts as "held"
-until it hasn't been seen for 500 ms (100 ms once OS auto-repeat starts) — this
-works but feels laggy on release.
+Two keyboard backends (`src/input.rs`), picked with `--input auto|kitty|legacy`:
+
+- **kitty** — enables the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+  (flags 1 | 2 | 8: disambiguate, report press/repeat/release, report text keys
+  as events). Key state is exact. Supported by kitty, Ghostty, WezTerm, iTerm2,
+  Alacritty, foot, Rio, Warp, Windows Terminal, and others.
+- **legacy** — plain terminal input, which only reports presses plus OS
+  auto-repeat. A key counts as held until its events go quiet: a long window
+  after the first press (to cover the delay before auto-repeat starts), then a
+  short one once repeats arrive. On macOS the windows are derived from
+  `defaults read -g InitialKeyRepeat/KeyRepeat` (+ slack); override with
+  `--legacy-initial-ms` / `--legacy-repeat-ms`. Limitations: taps last the
+  whole initial window, releases lag by the repeat window, and since the OS
+  only repeats the most recent key, holding Right while tapping Jump drops Right.
+- **auto** (default) — sends the kitty support query (`CSI ? u`) and uses kitty
+  if the terminal answers, otherwise legacy.
+
+Both backends track physical keys, so holding Right + D and releasing one keeps
+the D-pad held. Focus-change reporting is enabled, and losing focus clears all
+held keys (release events for keys let go in another window never arrive).
+The status line shows the active backend and the currently held buttons.
 
 | NES | Keys |
 |---|---|
@@ -38,7 +54,7 @@ works but feels laggy on release.
 | A | X / K |
 | B | Z / J |
 | Start | Enter |
-| Select | Space / Backspace / Shift (kitty protocol only) |
+| Select | Space / Backspace / Shift (kitty only) |
 
 `P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
 
@@ -56,6 +72,16 @@ Options:
 - `--no-crop` — show all 240 lines instead of cropping 8 lines of overscan top/bottom.
 - `--ntsc` — use tetanes' NTSC composite filter (CRT look, but pixels change every frame so diffing stops helping).
 - `--no-diff` — redraw every cell every frame (for bandwidth comparison).
+
+### Tests
+
+```sh
+cargo test                                      # input backend unit tests
+python3 tools/pty_input_test.py path/to/game.nes  # end-to-end, in a pseudo-terminal
+```
+
+The pty test plays the terminal: it answers (or ignores) the kitty query, sends
+kitty / legacy key sequences, and checks the `pad:` field on the status line.
 
 ### Headless dump / benchmark
 
