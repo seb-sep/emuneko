@@ -14,58 +14,40 @@
 //! per-game override table (applied by reset), the ROM's library ID string
 //! (`FLASH1M_V…` etc.), else mGBA's autodetection on first access.
 
-use serde::Deserialize;
-
 use crate::input::PadButton;
+use crate::named::named_enum;
 
 #[cfg(feature = "gba")]
 pub use imp::GbaCore;
 
-/// Every button on a GBA. Serde names are the config names.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GbaButton {
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    B,
-    L,
-    R,
-    Select,
-    Start,
+named_enum! {
+    /// Game Boy Advance buttons.
+    pub enum GbaButton {
+        /// Up on the D-pad.
+        Up = "up",
+        /// Down on the D-pad.
+        Down = "down",
+        /// Left on the D-pad.
+        Left = "left",
+        /// Right on the D-pad.
+        Right = "right",
+        /// A (the right face button).
+        A = "a",
+        /// B (the left face button).
+        B = "b",
+        /// L (left shoulder).
+        L = "l",
+        /// R (right shoulder).
+        R = "r",
+        /// Select.
+        Select = "select",
+        /// Start.
+        Start = "start",
+    }
 }
 
 impl PadButton for GbaButton {
     const CONSOLE: &'static str = "gba";
-    const ALL: &'static [GbaButton] = &[
-        GbaButton::Up,
-        GbaButton::Down,
-        GbaButton::Left,
-        GbaButton::Right,
-        GbaButton::A,
-        GbaButton::B,
-        GbaButton::L,
-        GbaButton::R,
-        GbaButton::Select,
-        GbaButton::Start,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            GbaButton::Up => "up",
-            GbaButton::Down => "down",
-            GbaButton::Left => "left",
-            GbaButton::Right => "right",
-            GbaButton::A => "a",
-            GbaButton::B => "b",
-            GbaButton::L => "l",
-            GbaButton::R => "r",
-            GbaButton::Select => "select",
-            GbaButton::Start => "start",
-        }
-    }
 
     fn label(self) -> &'static str {
         match self {
@@ -321,7 +303,8 @@ mod imp {
     use super::GbaButton;
     use super::save::{SaveType, Source, decide};
     use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
-    use crate::input::{PadButton, PadState};
+    use crate::input::PadState;
+    use crate::named::Named;
 
     #[cfg(target_endian = "big")]
     compile_error!("mGBA's XBGR8 frames are only RGBA8 bytes on little-endian hosts");
@@ -737,6 +720,8 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::named::Named;
+    use serde::Deserialize;
     use serde::de::value::{Error, StrDeserializer};
 
     #[test]

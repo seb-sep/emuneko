@@ -77,6 +77,30 @@ impl Mods {
 // Key names (config files, messages)
 // --------------------------------------------------------------------------
 
+/// How key names are written, for `emuneko config guide` and the default
+/// config file. [`PhysKey::parse_name`] is what accepts them.
+pub const KEY_NAME_HELP: &str = "\
+A binding is one physical key (no ctrl+/shift+ combos), named by what it
+types on a US layout, so \"w\" is the key left of \"e\" on AZERTY and Dvorak
+too. Names are case-insensitive:
+  characters   \"x\", \"1\", \"/\", \"space\"  (unshifted: \"=\" not \"+\", \"1\" not \"!\")
+  named keys   \"enter\", \"tab\", \"backspace\", \"escape\", \"up\", \"down\", \"left\",
+               \"right\", \"home\", \"end\", \"pageup\", \"pagedown\", \"insert\",
+               \"delete\", \"capslock\", \"f1\"..\"f35\", \"kp0\"..\"kp9\", \"kpenter\"
+  modifiers    \"leftshift\", \"rightshift\", \"leftctrl\", ... or \"shift\" for
+               either side
+  web names    \"KeyX\", \"Digit1\", \"ArrowUp\", \"ShiftLeft\", \"Numpad0\", ...
+";
+
+/// Every key name in the name tables (not counting single characters,
+/// `f1`-`f35`, `kp0`-`kp9` and web spellings), for the guide.
+pub fn named_keys() -> impl Iterator<Item = &'static str> {
+    NAMES
+        .iter()
+        .map(|(n, _)| *n)
+        .chain(EITHER_SIDE.iter().map(|(n, _)| *n))
+}
+
 /// Unshifted characters on a US layout that aren't letters or digits.
 const US_PUNCT: &str = "`-=[]\\;',./";
 
@@ -301,6 +325,21 @@ mod tests {
         assert_eq!(names("esc"), ["escape"]);
         for bad in ["", "!", "+", "ctrl+x", "f36", "kp10", "nope"] {
             assert!(PhysKey::parse_name(bad).is_err(), "{bad} should fail");
+        }
+    }
+
+    #[test]
+    fn help_examples_parse() {
+        // Every quoted name in the help text is a real key name, except the
+        // shifted characters it warns against.
+        let quoted: Vec<&str> = KEY_NAME_HELP.split('"').skip(1).step_by(2).collect();
+        assert!(quoted.len() > 30, "{quoted:?}");
+        for name in quoted {
+            let ok = PhysKey::parse_name(name).is_ok();
+            assert_eq!(ok, !matches!(name, "+" | "!"), "{name}");
+        }
+        for name in named_keys() {
+            PhysKey::parse_name(name).unwrap();
         }
     }
 

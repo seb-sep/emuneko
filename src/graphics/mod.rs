@@ -11,6 +11,43 @@ pub mod kitty;
 pub use halfblock::HalfBlock;
 
 use crate::cores::Frame;
+use crate::named::named_enum;
+
+// --------------------------------------------------------------------------
+// Settings (`[graphics]` in the config, `--renderer` / `--kitty-transmit`)
+// --------------------------------------------------------------------------
+
+named_enum! {
+    /// Video backend. `--renderer` overrides it.
+    pub enum RendererMode {
+        /// Kitty graphics if the terminal answers the graphics
+        /// query at startup, else half-block.
+        Auto = "auto",
+        /// Unicode half-block characters in truecolor; works in
+        /// any truecolor terminal.
+        Halfblock = "halfblock",
+        /// Real pixels over the kitty graphics protocol (kitty,
+        /// Ghostty, WezTerm, ...), without falling back.
+        Kitty = "kitty",
+    }
+    default = Auto;
+}
+
+named_enum! {
+    /// Kitty graphics: how frames reach the terminal. `--kitty-transmit`
+    /// overrides it.
+    pub enum TransmitMode {
+        /// Shared memory if the terminal can read our test
+        /// object at startup, else direct.
+        Auto = "auto",
+        /// POSIX shared memory: fastest, but only for a terminal
+        /// on the same machine.
+        Shm = "shm",
+        /// zlib + base64 inline in the escape codes; works over SSH.
+        Direct = "direct",
+    }
+    default = Auto;
+}
 
 /// Per-frame encoding stats, for the status line and benchmarks.
 #[derive(Default, Clone, Copy)]

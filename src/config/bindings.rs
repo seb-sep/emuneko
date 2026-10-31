@@ -1,72 +1,38 @@
-//! User config (TOML): key bindings for emulator commands and each console's
-//! pad. Read from `~/.emuneko/config.toml` (or `--config PATH`); with no
-//! file, every console uses its built-in defaults.
+//! Resolving the file's `[commands]` and `[bind.<console>]` entries into a
+//! [`Keymap`] for one console.
 //!
-//! ```toml
-//! [commands]
-//! pause = ["p", "f2"]
-//!
-//! [bind.<console>]   # one per console
-//! a = ["x", "k"]      # a list of keys...
-//! start = "enter"     # ...or a single key
-//! select = []         # unbind
-//! ```
-//!
-//! Every entry is optional. Setting a command or button replaces its
-//! defaults, and keys you assign anywhere are also removed from the defaults
-//! you didn't override, so `a = "w"` just works without rebinding Up.
-//!
-//! Sections deserialize straight into typed enums: [`Command`], and for
-//! `[bind.<console>]` the [`PadButton`] enum whose `CONSOLE` is that name.
-//! This module knows no consoles; [`Config::keymap`] parses just `B`'s
-//! section, so unknown buttons and commands are serde errors with line
-//! numbers. The file is then resolved into a [`Keymap`] and validated: any
-//! key bound twice is an error. The cores side (`cores::keymap`) runs this
-//! for every console it knows and rejects unknown section names with
-//! [`Config::check_consoles`]. Bindings are single physical keys (no
+//! `[commands]` deserializes straight into [`Command`], and `[bind.<console>]`
+//! into the [`PadButton`] enum whose `CONSOLE` is that name. This module
+//! knows no consoles: [`Config::bindings`] parses just `B`'s section, so
+//! unknown buttons and commands are serde errors with line numbers. The
+//! entries are then merged over the defaults: setting a command or button
+//! replaces its defaults, and keys assigned anywhere are dropped from the
+//! defaults that weren't overridden, so `a = "w"` works without rebinding Up.
+//! Any key bound twice is an error. Bindings are single physical keys (no
 //! modifier combos); Ctrl+C always quits.
 //!
 //! Key names: see [`PhysKey::parse_name`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, de};
 use toml::Spanned;
 
-use super::keys::PhysKey;
-use super::{Action, Command, Keymap, PadButton};
-
-/// A parsed config file. `[commands]` is typed already; each `[bind.*]`
-/// section is parsed when it's asked for by [`Config::keymap`], since only
-/// the console's [`PadButton`] type knows its buttons.
-#[derive(Default, Debug)]
-pub struct Config {
-    /// The file, re-read for each console's section (keeps line numbers).
-    text: String,
-    commands: Vec<Entry<Command>>,
-    /// `[bind.<console>]` section names, each with its line.
-    consoles: Vec<(String, usize)>,
-}
+use super::{Config, line};
+use crate::input::keys::PhysKey;
+use crate::input::{Action, Command, Keymap, PadButton};
+use crate::named::Named;
 
 /// `name = keys`, with its line in the file.
 #[derive(Debug)]
-struct Entry<T> {
+pub(super) struct Entry<T> {
     what: T,
     line: usize,
-    keys: Vec<PhysKey>,
-}
-
-/// The file as serde sees it, minus the pads.
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct Raw {
-    commands: BTreeMap<Spanned<Command>, Keys>,
-    bind: BTreeMap<Spanned<String>, IgnoredAny>,
+    keys: Keys,
 }
 
 /// The file again, keeping only `[bind.<B::CONSOLE>]`.
@@ -80,66 +46,32 @@ struct RawPad<B: PadButton> {
 /// One console's `[bind.*]` entries.
 struct Section<B>(BTreeMap<Spanned<B>, Keys>);
 
-/// Keys bound to one action: `"x"` or `["x", "k"]`.
+/// Keys bound to one action: `"x"` or `["x", "k"]`, with the names as
+/// written (for `config show`).
 #[derive(Clone, Default, Debug, PartialEq)]
-struct Keys(Vec<PhysKey>);
+pub(super) struct Keys {
+    keys: Vec<PhysKey>,
+    names: Vec<String>,
+}
 
-// --------------------------------------------------------------------------
-// Loading
-// --------------------------------------------------------------------------
-
-/// `~/.emuneko/config.toml`.
-pub fn default_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".emuneko").join("config.toml"))
+/// One resolved command or button of one console, for `config show`.
+#[derive(Clone, Debug)]
+pub struct Binding {
+    /// `commands.quit`, `bind.nes.a`.
+    pub path: String,
+    /// `quit`, `a`.
+    pub name: &'static str,
+    /// Its line in the file, or `None` for the defaults.
+    pub line: Option<usize>,
+    /// Key names: as written in the file, or the defaults that are left.
+    pub names: Vec<String>,
+    pub keys: Vec<PhysKey>,
+    /// Default keys dropped because the file binds them elsewhere: the key
+    /// and where (`bind.gba.l, line 3`).
+    pub dropped: Vec<(String, String)>,
 }
 
 impl Config {
-    /// Load `explicit` (must exist), or the default path if it exists, or
-    /// nothing (all defaults). Returns the file used, if any.
-    pub fn load(explicit: Option<&Path>) -> Result<(Config, Option<PathBuf>)> {
-        let path = match explicit {
-            Some(p) => p.to_path_buf(),
-            None => match default_path() {
-                Some(p) if p.exists() => p,
-                _ => return Ok((Config::default(), None)),
-            },
-        };
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading config {}", path.display()))?;
-        let cfg = Config::parse(&text).with_context(|| format!("in config {}", path.display()))?;
-        Ok((cfg, Some(path)))
-    }
-
-    pub fn parse(text: &str) -> Result<Config> {
-        let raw: Raw = toml::from_str(text)?;
-        let mut consoles: Vec<(String, usize)> = raw
-            .bind
-            .into_keys()
-            .map(|k| (k.get_ref().clone(), line(text, k.span().start)))
-            .collect();
-        consoles.sort_by_key(|c| c.1);
-        Ok(Config {
-            text: text.to_owned(),
-            commands: entries(text, raw.commands),
-            consoles,
-        })
-    }
-
-    /// Fail on any `[bind.<console>]` section not in `known`.
-    pub fn check_consoles(&self, known: &[&str]) -> Result<()> {
-        for (name, line) in &self.consoles {
-            if !known.contains(&name.as_str()) {
-                let known: Vec<String> = known.iter().map(|k| format!("`{k}`")).collect();
-                bail!(
-                    "unknown console `{name}` in [bind.{name}] (line {line}), expected one of {}",
-                    known.join(", ")
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// The `[bind.<B::CONSOLE>]` entries, typed.
     fn section<B: PadButton>(&self) -> Result<Vec<Entry<B>>> {
         if self.text.is_empty() {
@@ -149,80 +81,130 @@ impl Config {
         Ok(entries(&self.text, raw.bind.0))
     }
 
-    /// Defaults + this file for console `B`, with every key bound at most
-    /// once across the commands and the pad. Only checks `B`'s section; see
-    /// `cores::keymap` for checking every console's.
-    pub fn keymap<B: PadButton>(&self) -> Result<Keymap<B>> {
+    /// Defaults + this file for console `B`: the keymap, and every command
+    /// and button with where its keys came from. Every key is bound at most
+    /// once across the commands and the pad.
+    pub fn bindings<B: PadButton>(&self) -> Result<(Keymap<B>, Vec<Binding>)> {
         let pad = self.section::<B>()?;
         let commands = Command::ALL.iter().map(|&c| Slot {
             action: Action::Command(c),
-            name: format!("commands.{}", c.name()),
+            path: format!("commands.{}", c.name()),
+            name: c.name(),
             user: self.commands.iter().find(|e| e.what == c).map(Entry::erase),
             defaults: c.default_keys(),
         });
         let buttons = B::ALL.iter().map(|&b| Slot {
             action: Action::Button(b),
-            name: format!("bind.{}.{}", B::CONSOLE, b.name()),
+            path: format!("bind.{}.{}", B::CONSOLE, b.name()),
+            name: b.name(),
             user: pad.iter().find(|e| e.what == b).map(Entry::erase),
             defaults: b.default_keys(),
         });
         let slots: Vec<Slot<B>> = commands.chain(buttons).collect();
 
         // Keys the user assigned anywhere are dropped from untouched defaults.
-        let taken: HashSet<PhysKey> = slots
-            .iter()
-            .filter_map(|s| s.user.map(|(_, keys)| keys))
-            .flatten()
-            .copied()
-            .collect();
+        let mut taken: HashMap<PhysKey, String> = HashMap::new();
+        for s in &slots {
+            if let Some((line, keys)) = s.user {
+                for &k in &keys.keys {
+                    taken
+                        .entry(k)
+                        .or_insert_with(|| format!("{}, line {line}", s.path));
+                }
+            }
+        }
 
         let mut km = Keymap::default();
+        let mut out = Vec::new();
         let mut origin: HashMap<PhysKey, String> = HashMap::new();
-        for Slot {
-            action,
-            name,
-            user,
-            defaults,
-        } in slots
-        {
-            let (keys, from): (Vec<PhysKey>, String) = match user {
-                Some((line, keys)) => (keys.to_vec(), format!("{name} (line {line})")),
-                None => (
-                    defaults
-                        .iter()
-                        .flat_map(|n| PhysKey::parse_name(n).expect("default key names parse"))
-                        .filter(|k| !taken.contains(k))
-                        .collect(),
-                    format!("{name} (default)"),
+        for s in slots {
+            let (b, from) = match s.user {
+                Some((line, keys)) => (
+                    Binding {
+                        path: s.path.clone(),
+                        name: s.name,
+                        line: Some(line),
+                        names: keys.names.clone(),
+                        keys: keys.keys.clone(),
+                        dropped: Vec::new(),
+                    },
+                    format!("{} (line {line})", s.path),
                 ),
+                None => {
+                    let d = defaults_minus(s.defaults, &taken);
+                    (
+                        Binding {
+                            path: s.path.clone(),
+                            name: s.name,
+                            line: None,
+                            names: d.names,
+                            keys: d.keys,
+                            dropped: d.dropped,
+                        },
+                        format!("{} (default)", s.path),
+                    )
+                }
             };
-            for k in keys {
+            for &k in &b.keys {
                 if let Some(prev) = origin.insert(k, from.clone()) {
                     if prev == from {
                         bail!("`{}` is listed twice in {from}", k.name());
                     }
                     bail!("`{}` is bound to both {prev} and {from}", k.name());
                 }
-                km.bind(k, action);
+                km.bind(k, s.action);
             }
+            out.push(b);
         }
-        Ok(km)
+        Ok((km, out))
     }
 }
 
-/// 1-based line of byte offset `start`.
-fn line(text: &str, start: usize) -> usize {
-    text[..start].matches('\n').count() + 1
+/// Default keys minus the ones in `taken` (key -> who took it).
+pub struct Remaining {
+    /// The default names whose keys are all left, and the names of the keys
+    /// left of the others (`shift` minus `leftshift` is `rightshift`).
+    pub names: Vec<String>,
+    pub keys: Vec<PhysKey>,
+    pub dropped: Vec<(String, String)>,
+}
+
+pub fn defaults_minus(defaults: &[&str], taken: &HashMap<PhysKey, String>) -> Remaining {
+    let mut r = Remaining {
+        names: Vec::new(),
+        keys: Vec::new(),
+        dropped: Vec::new(),
+    };
+    for name in defaults {
+        let keys = PhysKey::parse_name(name).expect("default key names parse");
+        let left: Vec<PhysKey> = keys
+            .iter()
+            .filter(|k| !taken.contains_key(k))
+            .copied()
+            .collect();
+        for k in &keys {
+            if let Some(by) = taken.get(k) {
+                r.dropped.push((k.name(), by.clone()));
+            }
+        }
+        if left.len() == keys.len() {
+            r.names.push((*name).to_owned());
+        } else {
+            r.names.extend(left.iter().map(|k| k.name()));
+        }
+        r.keys.extend(left);
+    }
+    r
 }
 
 /// A section's entries in file order.
-fn entries<T: Ord>(text: &str, m: BTreeMap<Spanned<T>, Keys>) -> Vec<Entry<T>> {
+pub(super) fn entries<T: Ord>(text: &str, m: BTreeMap<Spanned<T>, Keys>) -> Vec<Entry<T>> {
     let mut v: Vec<Entry<T>> = m
         .into_iter()
         .map(|(k, keys)| Entry {
             line: line(text, k.span().start),
             what: k.into_inner(),
-            keys: keys.0,
+            keys,
         })
         .collect();
     v.sort_by_key(|e| e.line);
@@ -233,13 +215,14 @@ fn entries<T: Ord>(text: &str, m: BTreeMap<Spanned<T>, Keys>) -> Vec<Entry<T>> {
 /// (line, keys) if any, and its default key names.
 struct Slot<'a, B> {
     action: Action<B>,
-    name: String,
-    user: Option<(usize, &'a [PhysKey])>,
+    path: String,
+    name: &'static str,
+    user: Option<(usize, &'a Keys)>,
     defaults: &'static [&'static str],
 }
 
 impl<T> Entry<T> {
-    fn erase(&self) -> (usize, &[PhysKey]) {
+    fn erase(&self) -> (usize, &Keys) {
         (self.line, &self.keys)
     }
 }
@@ -255,7 +238,7 @@ impl<B> Default for Section<B> {
 }
 
 /// `[bind]`: deserializes `B`'s table and skips the others (they're checked
-/// by their own consoles, and their names by [`Config::check_consoles`]).
+/// by their own consoles, and their names by [`Config::check`]).
 impl<'de, B: PadButton> Deserialize<'de> for Section<B> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V<B>(PhantomData<B>);
@@ -283,12 +266,13 @@ impl<'de, B: PadButton> Deserialize<'de> for Section<B> {
 /// One key name, parsed. Separate type so serde reports errors per element.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
-struct Parsed(Vec<PhysKey>);
+struct Parsed(String, Vec<PhysKey>);
 
 impl TryFrom<String> for Parsed {
     type Error = String;
     fn try_from(s: String) -> Result<Self, String> {
-        PhysKey::parse_name(&s).map(Parsed)
+        let keys = PhysKey::parse_name(&s)?;
+        Ok(Parsed(s, keys))
     }
 }
 
@@ -301,14 +285,19 @@ impl<'de> Deserialize<'de> for Keys {
                 f.write_str(r#"a key like "x", or a list of them"#)
             }
             fn visit_str<E: de::Error>(self, s: &str) -> Result<Keys, E> {
-                PhysKey::parse_name(s).map(Keys).map_err(E::custom)
+                let keys = PhysKey::parse_name(s).map_err(E::custom)?;
+                Ok(Keys {
+                    keys,
+                    names: vec![s.to_owned()],
+                })
             }
             fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Keys, A::Error> {
-                let mut out = Vec::new();
-                while let Some(Parsed(keys)) = seq.next_element()? {
-                    out.extend(keys);
+                let mut out = Keys::default();
+                while let Some(Parsed(name, keys)) = seq.next_element()? {
+                    out.keys.extend(keys);
+                    out.names.push(name);
                 }
-                Ok(Keys(out))
+                Ok(out)
             }
         }
         d.deserialize_any(V)
@@ -380,13 +369,32 @@ mod tests {
     }
 
     #[test]
-    fn check_consoles() {
-        let cfg = Config::parse("[commands]\n\n[bind.toy]\n[bind.zap]\n").unwrap();
-        cfg.check_consoles(&["zap", "toy"]).unwrap();
-        let e = cfg.check_consoles(&["toy", "zip"]).unwrap_err().to_string();
+    fn bindings_report_sources() {
+        let cfg = Config::parse("[commands]\nquit = \"KeyQ\"\n[bind.toy]\nselect = [\"leftshift\"]\nup = [\"escape\"]\n").unwrap();
+        let (_, b) = cfg.bindings::<Btn>().unwrap();
+        let get = |p: &str| b.iter().find(|b| b.path == p).unwrap().clone();
+        let quit = get("commands.quit");
+        assert_eq!((quit.line, quit.names), (Some(2), vec!["KeyQ".to_owned()]));
+        let a = get("bind.toy.a");
         assert_eq!(
-            e,
-            "unknown console `zap` in [bind.zap] (line 4), expected one of `toy`, `zip`"
+            (a.line, a.names, a.dropped.len()),
+            (None, vec!["x".into(), "k".into()], 0)
+        );
+        let up = get("bind.toy.up");
+        assert_eq!(up.names, ["escape"]);
+        // Select's own entry; Right keeps its defaults.
+        assert_eq!(get("bind.toy.select").names, ["leftshift"]);
+        assert_eq!(get("bind.toy.right").names, ["right", "d"]);
+        assert_eq!(b.len(), Command::ALL.len() + 5);
+
+        // `shift` partly taken leaves the other side, and says by whom.
+        let cfg = Config::parse("[bind.toy]\nup = \"leftshift\"\n").unwrap();
+        let (_, b) = cfg.bindings::<Btn>().unwrap();
+        let sel = b.iter().find(|b| b.path == "bind.toy.select").unwrap();
+        assert_eq!(sel.names, ["backspace", "space", "rightshift"]);
+        assert_eq!(
+            sel.dropped,
+            [("leftshift".to_owned(), "bind.toy.up, line 2".to_owned())]
         );
     }
 
@@ -411,6 +419,7 @@ mod tests {
         assert!(err("[bind.toy]\na = \"ctrl+x\"\n").contains("single keys"));
         assert!(err("[bind.toy]\nup = \"w\"\nb = \"nope\"\n").contains("line 3"));
         assert!(err("[other]\n").contains("unknown field `other`"));
+        assert!(err("[commands]\nquit = [\"q\", 1]\n").contains("line 2"));
     }
 
     #[test]

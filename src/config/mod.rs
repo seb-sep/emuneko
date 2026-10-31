@@ -1,0 +1,457 @@
+//! The user config (TOML): key bindings for emulator commands and each
+//! console's pad, plus graphics settings. Read from `~/.emuneko/config.toml`
+//! (or `--config PATH`); with no file, everything has its built-in default.
+//!
+//! ```toml
+//! [commands]
+//! pause = ["p", "f2"]
+//!
+//! [graphics]
+//! renderer = "halfblock"   # auto | halfblock | kitty
+//!
+//! [bind.<console>]   # one per console
+//! a = ["x", "k"]      # a list of keys...
+//! start = "enter"     # ...or a single key
+//! select = []         # unbind
+//! ```
+//!
+//! This module sits above `input/` and `graphics/`: it deserializes straight
+//! into their types ([`Command`], each console's [`PadButton`] enum,
+//! [`RendererMode`], [`TransmitMode`]) and neither of them knows it exists.
+//! Unknown sections, keys and values are serde errors with line numbers.
+//! It knows no consoles either: callers pass the list (`cores::CONSOLES`) as
+//! [`Console`]s, built with [`Console::of`].
+//!
+//! - [`bindings`]: resolving the file into a [`Keymap`] for one console.
+//! - [`doc`]: `config guide`, `config show` and the default file, generated
+//!   from the doc comments of the types above.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use toml::Spanned;
+
+use crate::graphics::{RendererMode, TransmitMode};
+use crate::input::{Command, Keymap, PadButton};
+use crate::named::Named;
+
+mod bindings;
+pub mod doc;
+
+pub use bindings::Binding;
+use bindings::{Entry, Keys};
+
+/// The rules for bindings, for the guide and the default file.
+pub const RULES: &str = "\
+A value is one key or a list; [] unbinds. Setting something replaces its
+defaults, and any key you assign is also dropped from the defaults you
+didn't touch, so `a = \"w\"` works without rebinding Up. Otherwise every key
+may be bound once across [commands] and the console's pad; a key bound
+twice is an error.
+";
+
+/// `[graphics]`'s doc.
+const GRAPHICS_DOC: &str = "\
+Video output. The matching command-line flags override these.
+";
+
+/// `[bind]`'s doc.
+const BIND_DOC: &str = "\
+Pads, one section per console. Only the running console's section is
+used, but all of them are checked.
+";
+
+/// Every top-level section with its doc, in file order.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("commands", Command::DOC),
+    ("graphics", GRAPHICS_DOC),
+    ("bind", BIND_DOC),
+];
+
+/// The doc of top-level section `name` (from [`SECTIONS`]).
+pub fn section_doc(name: &str) -> &'static str {
+    SECTIONS.iter().find(|s| s.0 == name).map_or("", |s| s.1)
+}
+
+/// A parsed config file. `[commands]` and `[graphics]` are typed already;
+/// each `[bind.*]` section is parsed when it's asked for (see
+/// [`Config::keymap`]), since only the console's [`PadButton`] type knows its
+/// buttons.
+#[derive(Default, Debug)]
+pub struct Config {
+    /// The file, re-read for each console's section (keeps line numbers).
+    text: String,
+    commands: Vec<Entry<Command>>,
+    /// `[bind.<console>]` section names, each with its line.
+    consoles: Vec<(String, usize)>,
+    graphics: Graphics,
+}
+
+/// `[graphics]`: each value the file sets, with its line.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Graphics {
+    pub renderer: Option<(RendererMode, usize)>,
+    pub kitty_transmit: Option<(TransmitMode, usize)>,
+}
+
+/// The file as serde sees it, minus the pads.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Raw {
+    commands: BTreeMap<Spanned<Command>, Keys>,
+    graphics: RawGraphics,
+    bind: BTreeMap<Spanned<String>, IgnoredAny>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawGraphics {
+    renderer: Option<Spanned<RendererMode>>,
+    kitty_transmit: Option<Spanned<TransmitMode>>,
+}
+
+/// One `[graphics]` key: its name, its value type's docs and default, and
+/// how to read it from a [`Graphics`].
+pub struct Setting {
+    pub key: &'static str,
+    /// The value type's doc comment.
+    pub doc: &'static str,
+    /// Every value with its doc comment.
+    pub values: fn() -> Vec<(&'static str, &'static str)>,
+    pub default: fn() -> &'static str,
+    /// The file's value and its line, if set.
+    pub get: fn(&Graphics) -> Option<(&'static str, usize)>,
+}
+
+impl Setting {
+    const fn of<T: Named + Default>(
+        key: &'static str,
+        get: fn(&Graphics) -> Option<(&'static str, usize)>,
+    ) -> Setting {
+        fn values<T: Named>() -> Vec<(&'static str, &'static str)> {
+            T::ALL.iter().map(|v| (v.name(), v.doc())).collect()
+        }
+        fn default<T: Named + Default>() -> &'static str {
+            T::default().name()
+        }
+        Setting {
+            key,
+            doc: T::DOC,
+            values: values::<T>,
+            default: default::<T>,
+            get,
+        }
+    }
+}
+
+fn named<T: Named>(v: Option<(T, usize)>) -> Option<(&'static str, usize)> {
+    v.map(|(v, line)| (v.name(), line))
+}
+
+/// Every `[graphics]` key, in file order.
+pub const GRAPHICS: &[Setting] = &[
+    Setting::of::<RendererMode>("renderer", |g| named(g.renderer)),
+    Setting::of::<TransmitMode>("kitty_transmit", |g| named(g.kitty_transmit)),
+];
+
+// --------------------------------------------------------------------------
+// Consoles
+// --------------------------------------------------------------------------
+
+/// A console the config knows about: its `[bind.<name>]` section is accepted
+/// and checked even when another console is running.
+pub struct Console {
+    pub name: &'static str,
+    /// The button enum's doc comment.
+    pub doc: &'static str,
+    /// Every button with its doc and default keys.
+    pub buttons: fn() -> Vec<Knob>,
+    /// This console's bindings ([`Config::bindings`]).
+    pub bindings: fn(&Config) -> Result<Vec<Binding>>,
+}
+
+/// One bindable action, for the guide.
+pub struct Knob {
+    pub name: &'static str,
+    pub doc: &'static str,
+    pub defaults: &'static [&'static str],
+}
+
+impl Console {
+    pub const fn of<B: PadButton>() -> Console {
+        fn buttons<B: PadButton>() -> Vec<Knob> {
+            B::ALL
+                .iter()
+                .map(|&b| Knob {
+                    name: b.name(),
+                    doc: b.doc(),
+                    defaults: b.default_keys(),
+                })
+                .collect()
+        }
+        fn bindings<B: PadButton>(cfg: &Config) -> Result<Vec<Binding>> {
+            cfg.bindings::<B>().map(|(_, b)| b)
+        }
+        Console {
+            name: B::CONSOLE,
+            doc: B::DOC,
+            buttons: buttons::<B>,
+            bindings: bindings::<B>,
+        }
+    }
+}
+
+/// Every command with its doc and default keys, for the guide.
+pub fn commands() -> Vec<Knob> {
+    Command::ALL
+        .iter()
+        .map(|&c| Knob {
+            name: c.name(),
+            doc: c.doc(),
+            defaults: c.default_keys(),
+        })
+        .collect()
+}
+
+// --------------------------------------------------------------------------
+// Loading
+// --------------------------------------------------------------------------
+
+/// `~/.emuneko/config.toml`.
+pub fn default_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".emuneko").join("config.toml"))
+}
+
+impl Config {
+    /// Load `explicit` (must exist), or the default path if it exists, or
+    /// nothing (all defaults). Returns the file used, if any.
+    pub fn load(explicit: Option<&Path>) -> Result<(Config, Option<PathBuf>)> {
+        let path = match explicit {
+            Some(p) => p.to_path_buf(),
+            None => match default_path() {
+                Some(p) if p.exists() => p,
+                _ => return Ok((Config::default(), None)),
+            },
+        };
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        let cfg = Config::parse(&text).with_context(|| format!("in config {}", path.display()))?;
+        Ok((cfg, Some(path)))
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        let raw: Raw = toml::from_str(text)?;
+        let mut consoles: Vec<(String, usize)> = raw
+            .bind
+            .into_keys()
+            .map(|k| (k.get_ref().clone(), line(text, k.span().start)))
+            .collect();
+        consoles.sort_by_key(|c| c.1);
+        let g = raw.graphics;
+        Ok(Config {
+            text: text.to_owned(),
+            commands: bindings::entries(text, raw.commands),
+            consoles,
+            graphics: Graphics {
+                renderer: g.renderer.map(|s| at(text, s)),
+                kitty_transmit: g.kitty_transmit.map(|s| at(text, s)),
+            },
+        })
+    }
+
+    pub fn graphics(&self) -> &Graphics {
+        &self.graphics
+    }
+
+    /// `[graphics] renderer`, if set.
+    pub fn renderer(&self) -> Option<RendererMode> {
+        self.graphics.renderer.map(|(v, _)| v)
+    }
+
+    /// `[graphics] kitty_transmit`, if set.
+    pub fn kitty_transmit(&self) -> Option<TransmitMode> {
+        self.graphics.kitty_transmit.map(|(v, _)| v)
+    }
+
+    /// Every problem besides parse errors (which [`parse`](Self::parse)
+    /// reports): `[bind.*]` sections not in `consoles`, then each console's
+    /// bindings.
+    pub fn problems(&self, consoles: &[Console]) -> Vec<anyhow::Error> {
+        let names: Vec<&str> = consoles.iter().map(|c| c.name).collect();
+        let mut out = self.unknown_consoles(&names);
+        for c in consoles {
+            if let Err(e) = (c.bindings)(self) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    /// The first of [`problems`](Self::problems), if any.
+    pub fn check(&self, consoles: &[Console]) -> Result<()> {
+        match self.problems(consoles).into_iter().next() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// One error per `[bind.<console>]` section not in `known`.
+    fn unknown_consoles(&self, known: &[&str]) -> Vec<anyhow::Error> {
+        let expected: Vec<String> = known.iter().map(|k| format!("`{k}`")).collect();
+        self.consoles
+            .iter()
+            .filter(|(name, _)| !known.contains(&name.as_str()))
+            .map(|(name, line)| {
+                anyhow!(
+                    "unknown console `{name}` in [bind.{name}] (line {line}), expected one of {}",
+                    expected.join(", ")
+                )
+            })
+            .collect()
+    }
+
+    /// Defaults + this file for console `B`, with every key bound at most
+    /// once across the commands and the pad. Only checks `B`'s section; see
+    /// [`check`](Self::check) for every console's.
+    pub fn keymap<B: PadButton>(&self) -> Result<Keymap<B>> {
+        self.bindings::<B>().map(|(km, _)| km)
+    }
+}
+
+/// A value and its line.
+fn at<T>(text: &str, s: Spanned<T>) -> (T, usize) {
+    let l = line(text, s.span().start);
+    (s.into_inner(), l)
+}
+
+/// 1-based line of byte offset `start`.
+fn line(text: &str, start: usize) -> usize {
+    text[..start].matches('\n').count() + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::test_pad::Btn;
+
+    const TOY: &[Console] = &[Console::of::<Btn>()];
+
+    #[test]
+    fn graphics() {
+        let cfg = Config::parse("[graphics]\n\nrenderer = \"halfblock\"\n").unwrap();
+        assert_eq!(cfg.renderer(), Some(RendererMode::Halfblock));
+        assert_eq!(cfg.graphics().renderer, Some((RendererMode::Halfblock, 3)));
+        assert_eq!(cfg.kitty_transmit(), None);
+        let cfg = Config::parse("graphics.kitty_transmit = \"direct\"\n").unwrap();
+        assert_eq!(cfg.kitty_transmit(), Some(TransmitMode::Direct));
+        assert_eq!(Config::default().renderer(), None);
+
+        let err = |t: &str| format!("{:#}", Config::parse(t).unwrap_err());
+        let e = err("[graphics]\nrenderer = \"fancy\"\n");
+        assert!(
+            e.contains("line 2")
+                && e.contains(
+                    "unknown variant `fancy`, expected one of `auto`, `halfblock`, `kitty`"
+                ),
+            "{e}"
+        );
+        let e = err("[graphics]\nrenderer = \"kitty\"\nscale = 2\n");
+        assert!(
+            e.contains("line 3") && e.contains("unknown field `scale`"),
+            "{e}"
+        );
+        let e = err("[graphics]\nkitty_transmit = 1\n");
+        assert!(e.contains("line 2") && e.contains("wanted string"), "{e}");
+    }
+
+    #[test]
+    fn problems_lists_every_error() {
+        let cfg =
+            Config::parse("[bind.zap]\n[bind.toy]\na = \"q\"\nb = \"q\"\n[bind.zip]\n").unwrap();
+        let p: Vec<String> = cfg.problems(TOY).iter().map(|e| e.to_string()).collect();
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(p[0].contains("`zap`") && p[0].contains("line 1"), "{p:?}");
+        assert!(p[1].contains("`zip`") && p[1].contains("line 5"), "{p:?}");
+        assert!(
+            p[2].contains("bind.toy.a (line 3) and bind.toy.b (line 4)"),
+            "{p:?}"
+        );
+        assert!(cfg.check(TOY).is_err());
+        Config::default().check(TOY).unwrap();
+    }
+
+    #[test]
+    fn check_consoles() {
+        let cfg = Config::parse("[commands]\n\n[bind.toy]\n[bind.zap]\n").unwrap();
+        assert!(cfg.unknown_consoles(&["zap", "toy"]).is_empty());
+        let e = cfg.unknown_consoles(&["toy", "zip"]);
+        assert_eq!(
+            e[0].to_string(),
+            "unknown console `zap` in [bind.zap] (line 4), expected one of `toy`, `zip`"
+        );
+    }
+
+    /// The field names serde's derive gives `T`, read back by asking it to
+    /// deserialize from a deserializer that only records them.
+    fn serde_fields<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+        use serde::de::{Error as _, Visitor, value::Error};
+        struct Fields<'a>(&'a mut &'static [&'static str]);
+        impl<'de> serde::Deserializer<'de> for Fields<'_> {
+            type Error = Error;
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
+                Err(Error::custom("not a struct"))
+            }
+            fn deserialize_struct<V: Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Error> {
+                *self.0 = fields;
+                Err(Error::custom("recorded"))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map enum identifier ignored_any
+            }
+        }
+        let mut fields: &'static [&'static str] = &[];
+        let _ = T::deserialize(Fields(&mut fields));
+        fields
+    }
+
+    #[test]
+    fn every_section_and_setting_is_documented() {
+        let sections: Vec<&str> = SECTIONS.iter().map(|s| s.0).collect();
+        let mut fields = serde_fields::<Raw>().to_vec();
+        let mut want = sections.clone();
+        fields.sort();
+        want.sort();
+        assert_eq!(fields, want);
+        for (name, doc) in SECTIONS {
+            assert!(!doc.trim().is_empty(), "[{name}]");
+        }
+
+        let keys: Vec<&str> = GRAPHICS.iter().map(|s| s.key).collect();
+        assert_eq!(serde_fields::<RawGraphics>(), keys);
+        for s in GRAPHICS {
+            assert!(!s.doc.trim().is_empty(), "graphics.{}", s.key);
+            let values = (s.values)();
+            assert!(values.iter().any(|v| v.0 == (s.default)()), "{}", s.key);
+            for (v, doc) in values {
+                assert!(!doc.trim().is_empty(), "graphics.{} = {v:?}", s.key);
+                // Each value parses under its key and reads back as itself.
+                let cfg = Config::parse(&format!("[graphics]\n{} = \"{v}\"\n", s.key)).unwrap();
+                assert_eq!((s.get)(cfg.graphics()), Some((v, 2)));
+            }
+        }
+        for c in commands() {
+            assert!(!c.doc.trim().is_empty(), "commands.{}", c.name);
+        }
+    }
+}

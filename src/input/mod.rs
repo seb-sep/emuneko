@@ -1,9 +1,10 @@
 //! Key events -> controller state and emulator commands.
 //!
 //! Each console has a rigid button enum implementing [`PadButton`], defined
-//! next to its core; this module knows none of them. The config deserializes straight into those
-//! enums, and is resolved into a [`Keymap<B>`]: a runtime table from each
-//! physical key to exactly one [`Action<B>`] (a [`Command`] or a button).
+//! next to its core; this module knows none of them. The config
+//! (`crate::config`) deserializes straight into those enums, and is resolved
+//! into a [`Keymap<B>`]: a runtime table from each physical key to exactly
+//! one [`Action<B>`] (a [`Command`] or a button).
 //!
 //! [`InputState`] tracks *physical keys* rather than buttons, so holding
 //! `Right` and `D` and releasing one keeps the D-pad held. It's sampled once
@@ -15,10 +16,10 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-pub mod config;
+use crate::named::{Named, named_enum};
+
 pub mod keys;
 pub mod kitty;
 
@@ -28,35 +29,20 @@ use keys::{Edge, KeyEvent, Mods, PhysKey};
 // Pad buttons
 // --------------------------------------------------------------------------
 
-/// One console's buttons. Implemented by a fieldless enum whose serde names
-/// are its config names (`#[serde(rename_all = "lowercase")]`).
-pub trait PadButton:
-    Copy + Eq + Ord + Hash + Debug + DeserializeOwned + Send + Sync + 'static
-{
+/// One console's buttons: a [`named_enum!`](crate::named::named_enum) whose
+/// names are its config names and whose doc comments are the guide text.
+pub trait PadButton: Named + Ord + Hash + Debug + DeserializeOwned + Send + Sync {
     /// Console name, used for its config section `[bind.<CONSOLE>]`.
     const CONSOLE: &'static str;
-    /// Every button, in display order (at most 32).
-    const ALL: &'static [Self];
 
-    /// Name in the config file and `--hold`; must match the serde name.
-    fn name(self) -> &'static str;
     /// Short label for the status line.
     fn label(self) -> &'static str;
     /// Built-in key names.
     fn default_keys(self) -> &'static [&'static str];
 
-    fn from_name(name: &str) -> Option<Self> {
-        let name = name.to_ascii_lowercase();
-        Self::ALL.iter().copied().find(|b| b.name() == name)
-    }
-
-    fn names() -> String {
-        let v: Vec<&str> = Self::ALL.iter().map(|b| b.name()).collect();
-        v.join(", ")
-    }
-
     fn bit(self) -> u32 {
         let i = Self::ALL.iter().position(|b| *b == self).unwrap();
+        debug_assert!(i < 32, "at most 32 buttons");
         1 << i
     }
 }
@@ -105,34 +91,21 @@ impl<B: PadButton> PadState<B> {
 // Emulator commands
 // --------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Command {
-    Quit,
-    Pause,
-    Reset,
-    #[serde(rename = "stats")]
-    ToggleStats,
+named_enum! {
+    /// Emulator commands, on key press. Ctrl+C always quits too.
+    pub enum Command {
+        /// Quit emuneko.
+        Quit = "quit",
+        /// Pause or resume emulation (audio pauses too).
+        Pause = "pause",
+        /// Soft reset: the console's reset button.
+        Reset = "reset",
+        /// Show or hide the status line (input, fps, bandwidth, renderer).
+        ToggleStats = "stats",
+    }
 }
 
 impl Command {
-    pub const ALL: [Command; 4] = [
-        Command::Quit,
-        Command::Pause,
-        Command::Reset,
-        Command::ToggleStats,
-    ];
-
-    /// Name in the config file; must match the serde name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Command::Quit => "quit",
-            Command::Pause => "pause",
-            Command::Reset => "reset",
-            Command::ToggleStats => "stats",
-        }
-    }
-
     pub fn default_keys(self) -> &'static [&'static str] {
         match self {
             Command::Quit => &["escape", "q"],
@@ -154,7 +127,7 @@ pub enum Action<B> {
 }
 
 /// Resolved bindings: each physical key does at most one thing. Built (and
-/// validated) by [`config::Config::keymap`].
+/// validated) by `config::Config::keymap`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keymap<B>(HashMap<PhysKey, Action<B>>);
 
@@ -260,31 +233,26 @@ impl<B: PadButton> InputState<B> {
 #[cfg(test)]
 pub(crate) mod test_pad {
     use super::PadButton;
-    use serde::Deserialize;
+    use crate::named::named_enum;
 
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deserialize)]
-    #[serde(rename_all = "lowercase")]
-    pub enum Btn {
-        Up,
-        Right,
-        A,
-        B,
-        Select,
+    named_enum! {
+        /// Toy pad.
+        pub enum Btn {
+            /// Up.
+            Up = "up",
+            /// Right.
+            Right = "right",
+            /// A.
+            A = "a",
+            /// B.
+            B = "b",
+            /// Select.
+            Select = "select",
+        }
     }
 
     impl PadButton for Btn {
         const CONSOLE: &'static str = "toy";
-        const ALL: &'static [Btn] = &[Btn::Up, Btn::Right, Btn::A, Btn::B, Btn::Select];
-
-        fn name(self) -> &'static str {
-            match self {
-                Btn::Up => "up",
-                Btn::Right => "right",
-                Btn::A => "a",
-                Btn::B => "b",
-                Btn::Select => "select",
-            }
-        }
 
         fn label(self) -> &'static str {
             match self {
@@ -400,7 +368,7 @@ mod tests {
 
     #[test]
     fn command_names_match_serde() {
-        for c in Command::ALL {
+        for &c in Command::ALL {
             let parsed: Command =
                 serde::Deserialize::deserialize(serde::de::value::StrDeserializer::<
                     serde::de::value::Error,

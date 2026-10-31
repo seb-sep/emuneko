@@ -1,6 +1,8 @@
-# emuneko key bindings. Copy to ~/.emuneko/config.toml (or pass
-# --config PATH) and edit. Every entry is optional; this file lists the
-# built-in defaults.
+# emuneko config: key bindings and graphics. `emuneko config init` writes this
+# file to ~/.emuneko/config.toml; `--config PATH` reads another one. Every
+# entry is optional, and this file lists the built-in defaults.
+# `emuneko config guide` explains every setting, `emuneko config validate`
+# checks the file and `emuneko config show` prints it merged over the defaults.
 #
 # A binding is one physical key (no ctrl+/shift+ combos), named by what it
 # types on a US layout, so "w" is the key left of "e" on AZERTY and Dvorak
@@ -21,13 +23,38 @@
 
 # Emulator commands, on key press. Ctrl+C always quits too.
 [commands]
+# Quit emuneko.
 quit = ["escape", "q"]
+# Pause or resume emulation (audio pauses too).
 pause = ["p"]
+# Soft reset: the console's reset button.
 reset = ["r"]
+# Show or hide the status line (input, fps, bandwidth, renderer).
 stats = ["tab"]
+
+# Video output. The matching command-line flags override these.
+[graphics]
+# Video backend. `--renderer` overrides it.
+#   "auto"       Kitty graphics if the terminal answers the graphics
+#                query at startup, else half-block.
+#   "halfblock"  Unicode half-block characters in truecolor; works in
+#                any truecolor terminal.
+#   "kitty"      Real pixels over the kitty graphics protocol (kitty,
+#                Ghostty, WezTerm, ...), without falling back.
+renderer = "auto"
+# Kitty graphics: how frames reach the terminal. `--kitty-transmit`
+# overrides it.
+#   "auto"    Shared memory if the terminal can read our test
+#             object at startup, else direct.
+#   "shm"     POSIX shared memory: fastest, but only for a terminal
+#             on the same machine.
+#   "direct"  zlib + base64 inline in the escape codes; works over SSH.
+kitty_transmit = "auto"
 
 # Pads, one section per console. Only the running console's section is
 # used, but all of them are checked.
+#
+# NES controller (player 1).
 [bind.nes]
 up = ["up", "w"]
 down = ["down", "s"]
@@ -38,6 +65,7 @@ b = ["z", "j"]
 select = ["backspace", "space", "shift"]
 start = ["enter", "kpenter"]
 
+# Game Boy Advance buttons.
 [bind.gba]
 up = ["up", "w"]
 down = ["down", "s"]

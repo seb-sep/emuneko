@@ -1,52 +1,64 @@
 mod audio;
+mod cli;
+mod config;
 mod cores;
 mod graphics;
 mod input;
+mod named;
 mod rom;
 mod term;
 
 use std::{
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::ExitCode,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 use crate::audio::{Audio, Pacer, Resampler, WavDump};
 use crate::cores::{Core, Frame, VideoSpec};
 use crate::graphics::kitty::{GfxQuery, KittyGfx, Transmit};
-use crate::graphics::{HalfBlock, Renderer, Stats};
+use crate::graphics::{HalfBlock, Renderer, RendererMode, Stats, TransmitMode};
 use crate::input::keys::{Edge, KeyboardProtocol, TermEvent};
 use crate::input::{Command, InputState, PadButton, PadState};
 
 /// Sample rate for `--dump-wav`.
 const DUMP_RATE: u32 = 48_000;
 
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum RendererMode {
-    Auto,
-    Halfblock,
-    Kitty,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum TransmitMode {
-    Auto,
-    Shm,
-    Direct,
-}
-
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "emuneko: NES and Game Boy Advance emulator for the terminal (half-block or kitty graphics, with audio)"
+    about = "emuneko: NES and Game Boy Advance emulator for the terminal (half-block or kitty graphics, with audio)",
+    after_help = "Run `emuneko config guide` for every config setting. To run a ROM file \
+                  literally named `config`, use `emuneko ./config`.",
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true,
+    disable_help_subcommand = true
 )]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Sub>,
+
+    #[command(flatten)]
+    args: Args,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Sub {
+    /// Validate, show, explain or create the config file
+    /// (~/.emuneko/config.toml).
+    Config(cli::ConfigCmd),
+}
+
+#[derive(clap::Args, Debug)]
 struct Args {
     /// Path to a ROM: iNES (.nes), Game Boy Advance (.gba), or a .zip
     /// containing one (the first .nes/.gba entry is used).
-    rom: PathBuf,
+    #[arg(required = true)]
+    rom: Option<PathBuf>,
 
     /// Which console the ROM is for, instead of guessing from the extension.
     #[arg(long, value_enum, value_name = "CONSOLE")]
@@ -79,16 +91,16 @@ struct Args {
     #[arg(long)]
     no_diff: bool,
 
-    /// Video backend. `auto` uses the kitty graphics protocol if the terminal
-    /// answers its query, else half-block characters.
-    #[arg(long, value_enum, default_value_t = RendererMode::Auto)]
-    renderer: RendererMode,
+    /// Video backend. Overrides `[graphics] renderer` in the config, whose
+    /// default is `auto`. With --dump, `kitty` also reports what kitty
+    /// graphics would send (the config isn't read in --dump mode).
+    #[arg(long, value_name = "MODE", value_parser = named::value_parser::<RendererMode>())]
+    renderer: Option<RendererMode>,
 
-    /// Kitty graphics: how pixels reach the terminal. `shm` = POSIX shared
-    /// memory (local only), `direct` = zlib+base64 inline (works over SSH),
-    /// `auto` = shm if the terminal can read our test object.
-    #[arg(long, value_enum, default_value_t = TransmitMode::Auto)]
-    kitty_transmit: TransmitMode,
+    /// Kitty graphics: how pixels reach the terminal. Overrides
+    /// `[graphics] kitty_transmit` in the config, whose default is `auto`.
+    #[arg(long, value_name = "MODE", value_parser = named::value_parser::<TransmitMode>())]
+    kitty_transmit: Option<TransmitMode>,
 
     /// Kitty graphics: pre-upscale frames by this integer factor before
     /// sending (kitty scales with linear filtering, so this keeps pixels
@@ -130,15 +142,47 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     dump_png: Option<PathBuf>,
 
-    /// Key bindings file (TOML; see config.example.toml). Default:
-    /// ~/.emuneko/config.toml if it exists, else built-in bindings.
+    /// Config file (TOML; see `emuneko config guide`). Default:
+    /// ~/.emuneko/config.toml if it exists, else the built-in defaults.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 }
 
-fn main() -> Result<()> {
-    let args = Args::parse();
-    let rom = rom::load(&args.rom, args.console)?;
+impl Args {
+    fn rom(&self) -> &Path {
+        self.rom
+            .as_deref()
+            .expect("clap requires a ROM without a subcommand")
+    }
+}
+
+fn main() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    match cli.command {
+        None => play(&cli.args).map(|()| ExitCode::SUCCESS),
+        Some(Sub::Config(mut cmd)) => match cmd.action.take() {
+            Some(action) => cli::run(cmd, action),
+            None => {
+                // `emuneko config` alone: help, plus the way to run a ROM
+                // that's really called `config`.
+                let mut c = Cli::command();
+                c.find_subcommand_mut("config")
+                    .expect("config subcommand")
+                    .print_help()?;
+                if Path::new("config").is_file() {
+                    eprintln!(
+                        "\nnote: `config` is a subcommand. To run the ROM file named `config`, \
+                         use `emuneko ./config`."
+                    );
+                }
+                Ok(ExitCode::from(2))
+            }
+        },
+    }
+}
+
+fn play(args: &Args) -> Result<()> {
+    let rom = rom::load(args.rom(), args.console)?;
     match rom.console {
         rom::Console::Nes => {
             anyhow::ensure!(
@@ -149,11 +193,11 @@ fn main() -> Result<()> {
                 .file
                 .is_none()
                 .then(|| (rom.name.as_str(), &rom.data[..]));
-            let mut core = cores::nes::TetanesCore::load(&args.rom, zipped, args.ntsc)?;
+            let mut core = cores::nes::TetanesCore::load(args.rom(), zipped, args.ntsc)?;
             drop(rom);
-            start(&mut core, &args)
+            start(&mut core, args)
         }
-        rom::Console::Gba => start_gba(rom, &args),
+        rom::Console::Gba => start_gba(rom, args),
     }
 }
 
@@ -163,9 +207,9 @@ fn start_gba(rom: rom::Rom, args: &Args) -> Result<()> {
     let save = args
         .save
         .clone()
-        .unwrap_or_else(|| rom::save_path(&args.rom));
+        .unwrap_or_else(|| rom::save_path(args.rom()));
     let mut core = cores::gba::GbaCore::load(rom.data, &save, args.bios.as_deref())
-        .with_context(|| format!("loading GBA ROM {}", args.rom.display()))?;
+        .with_context(|| format!("loading GBA ROM {}", args.rom().display()))?;
     start(&mut core, args)
 }
 
@@ -174,7 +218,7 @@ fn start_gba(_: rom::Rom, args: &Args) -> Result<()> {
     anyhow::bail!(
         "{} is a Game Boy Advance ROM, but this emuneko was built without GBA support \
          (rebuild with the default `gba` feature)",
-        args.rom.display()
+        args.rom().display()
     )
 }
 
@@ -229,7 +273,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
     let mut wav_rate = Resampler::new(DUMP_RATE);
     // `--renderer kitty` in dump mode: also measure what the kitty renderer
     // would send in direct mode (the dump itself stays half-block ANSI).
-    let mut kitty = (args.renderer == RendererMode::Kitty)
+    let mut kitty = (args.renderer == Some(RendererMode::Kitty))
         .then(|| KittyGfx::offline(args.integer_scale, args.kitty_upscale, (8, 16)));
     if let Some(k) = &mut kitty {
         k.set_area(cols, rows);
@@ -501,11 +545,17 @@ fn restore_terminal() {
 
 fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
-    let (config, path) = input::config::Config::load(args.config.as_deref())?;
+    let (config, path) = config::Config::load(args.config.as_deref())?;
     let keymap = cores::keymap::<C::Button>(&config).with_context(|| match &path {
         Some(p) => format!("in config {}", p.display()),
         None => "in built-in bindings".into(),
     })?;
+    // The command line overrides the config, which overrides the defaults.
+    let renderer = args.renderer.or(config.renderer()).unwrap_or_default();
+    let transmit = args
+        .kitty_transmit
+        .or(config.kitty_transmit())
+        .unwrap_or_default();
 
     // Open audio before entering the alternate screen so errors stay visible.
     let spec = core.video();
@@ -523,7 +573,7 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     };
     core.set_audio(pacer.sample_rate());
 
-    let mut session = Session::enter(args.renderer, args.kitty_transmit)?;
+    let mut session = Session::enter(renderer, transmit)?;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_terminal();

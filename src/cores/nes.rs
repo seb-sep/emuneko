@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
 use tetanes_core::{
     apu::Apu,
     common::ResetKind,
@@ -15,46 +14,32 @@ use tetanes_core::{
 
 use super::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
 use crate::input::{PadButton, PadState};
+use crate::named::{Named, named_enum};
 
-/// Every button on an NES controller. Serde names are the config names.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NesButton {
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    B,
-    Select,
-    Start,
+named_enum! {
+    /// NES controller (player 1).
+    pub enum NesButton {
+        /// Up on the D-pad.
+        Up = "up",
+        /// Down on the D-pad.
+        Down = "down",
+        /// Left on the D-pad.
+        Left = "left",
+        /// Right on the D-pad.
+        Right = "right",
+        /// A (the right face button).
+        A = "a",
+        /// B (the left face button).
+        B = "b",
+        /// Select.
+        Select = "select",
+        /// Start.
+        Start = "start",
+    }
 }
 
 impl PadButton for NesButton {
     const CONSOLE: &'static str = "nes";
-    const ALL: &'static [NesButton] = &[
-        NesButton::Up,
-        NesButton::Down,
-        NesButton::Left,
-        NesButton::Right,
-        NesButton::A,
-        NesButton::B,
-        NesButton::Select,
-        NesButton::Start,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            NesButton::Up => "up",
-            NesButton::Down => "down",
-            NesButton::Left => "left",
-            NesButton::Right => "right",
-            NesButton::A => "a",
-            NesButton::B => "b",
-            NesButton::Select => "select",
-            NesButton::Start => "start",
-        }
-    }
 
     fn label(self) -> &'static str {
         match self {
@@ -218,6 +203,8 @@ impl Core for TetanesCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::named::Named;
+    use serde::Deserialize;
     use serde::de::value::{Error, StrDeserializer};
 
     #[test]

@@ -7,7 +7,7 @@
 
 use anyhow::Result;
 
-use crate::input::config::Config;
+use crate::config::{Config, Console};
 use crate::input::{Keymap, PadButton, PadState};
 
 pub mod frame;
@@ -22,26 +22,9 @@ pub use samples::{AudioFormat, Channels, Samples};
 // Console registry
 // --------------------------------------------------------------------------
 
-/// A console the config knows about: its `[bind.<name>]` section is
-/// accepted and checked even when another console is running.
-pub struct Console {
-    pub name: &'static str,
-    check: fn(&Config) -> Result<()>,
-}
-
-impl Console {
-    const fn of<B: PadButton>() -> Console {
-        fn check<B: PadButton>(cfg: &Config) -> Result<()> {
-            cfg.keymap::<B>().map(drop)
-        }
-        Console {
-            name: B::CONSOLE,
-            check: check::<B>,
-        }
-    }
-}
-
-/// Every console. Adding one here is all the config needs.
+/// Every console the config knows: its `[bind.<name>]` section is accepted
+/// and checked even when another console is running. Adding one here is all
+/// the config needs.
 pub const CONSOLES: &[Console] = &[
     Console::of::<nes::NesButton>(),
     Console::of::<gba::GbaButton>(),
@@ -50,11 +33,7 @@ pub const CONSOLES: &[Console] = &[
 /// Resolve `cfg` for console `B`, after rejecting unknown `[bind.*]`
 /// sections and checking every known console's bindings.
 pub fn keymap<B: PadButton>(cfg: &Config) -> Result<Keymap<B>> {
-    let names: Vec<&str> = CONSOLES.iter().map(|c| c.name).collect();
-    cfg.check_consoles(&names)?;
-    for c in CONSOLES {
-        (c.check)(cfg)?;
-    }
+    cfg.check(CONSOLES)?;
     cfg.keymap::<B>()
 }
 
@@ -134,9 +113,7 @@ mod tests {
 
     #[test]
     fn defaults_are_valid() {
-        for c in CONSOLES {
-            (c.check)(&Config::default()).unwrap();
-        }
+        assert!(Config::default().problems(CONSOLES).is_empty());
     }
 
     #[test]
@@ -146,10 +123,19 @@ mod tests {
         let gba = |t: &str| keymap::<gba::GbaButton>(&Config::parse(t).unwrap()).unwrap();
         assert_eq!(gba(text), gba(""));
         let cfg = Config::parse(text).unwrap();
+        assert!(cfg.problems(CONSOLES).is_empty());
         for c in CONSOLES {
             assert!(text.contains(&format!("[bind.{}]", c.name)), "{}", c.name);
-            (c.check)(&cfg).unwrap();
         }
+        assert!(text.contains("[graphics]\n"));
+        assert_eq!(cfg.renderer(), Some(crate::graphics::RendererMode::Auto));
+        // It's exactly what `emuneko config init` writes.
+        assert_eq!(
+            text,
+            crate::config::doc::default_file(CONSOLES),
+            "config.example.toml is stale: regenerate it with \
+             `cargo run -- config init --force --config config.example.toml`"
+        );
     }
 
     #[test]
