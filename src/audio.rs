@@ -1,6 +1,6 @@
 //! Audio output and audio-driven frame pacing.
 //!
-//! The emulator thread pushes each frame's mono f32 samples into a lock-free
+//! The emulator thread pushes each frame's samples (downmixed to mono) into a lock-free
 //! SPSC ring buffer (`rtrb`); the cpal callback pops them, duplicates each one
 //! to every output channel, and plays silence on underrun or while paused.
 //!
@@ -8,7 +8,7 @@
 //! of a wall-clock timer: a frame is emulated only once the queue drops below
 //! a target (~2 frames). The sound card's clock then drives emulation, so the
 //! queue can't drift. Without audio (`--mute`, no device, stream failure) it
-//! falls back to the sleep-based 60.0988 fps timer.
+//! falls back to a sleep-based timer at the core's frame rate.
 
 use std::{
     path::Path,
@@ -25,6 +25,8 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::core::{AudioFormat, Channels, Samples};
 
 /// Default target queue level for audio-driven pacing (~2 NES frames).
 pub const DEFAULT_TARGET_MS: u32 = 33;
@@ -204,7 +206,7 @@ fn fill<T: SizedSample + FromSample<f32>>(
             0.0
         } else {
             match cons.pop() {
-                Ok(v) => v * volume,
+                Ok(v) => (v * volume).clamp(-1.0, 1.0),
                 Err(_) => {
                     short += 1;
                     0.0
@@ -256,6 +258,8 @@ pub struct Pacer {
     paused: bool,
     frame_dur: Duration,
     next_frame: Instant,
+    /// Downmix buffer for multi-channel cores.
+    mono: Vec<f32>,
 }
 
 impl Pacer {
@@ -270,6 +274,7 @@ impl Pacer {
             paused: false,
             frame_dur: Duration::from_secs_f64(1.0 / fps),
             next_frame: Instant::now(),
+            mono: Vec::new(),
         }
     }
 
@@ -277,10 +282,17 @@ impl Pacer {
         self.audio.as_ref().map(|a| a.sample_rate)
     }
 
-    /// Queue this frame's samples (no-op without audio).
-    pub fn push(&mut self, samples: &[f32]) {
-        if let Some(a) = &mut self.audio {
-            a.push(samples);
+    /// Queue this frame's samples (no-op without audio). They must already be
+    /// at [`Pacer::sample_rate`]; multi-channel audio is downmixed to mono.
+    pub fn push(&mut self, samples: &Samples<'_>) {
+        let Some(a) = &mut self.audio else { return };
+        debug_assert_eq!(samples.format().sample_rate, a.sample_rate);
+        if samples.format().channels == Channels::Mono {
+            a.push(samples.interleaved());
+        } else {
+            self.mono.clear();
+            self.mono.extend(samples.mono());
+            a.push(&self.mono);
         }
     }
 
@@ -374,29 +386,36 @@ impl Pacer {
     }
 }
 
-/// Collects a headless run's audio and writes it as a 16-bit mono WAV.
+/// Collects a headless run's audio and writes it as a 16-bit WAV in the
+/// core's format (rate and channel count from the first samples pushed).
+#[derive(Default)]
 pub struct WavDump {
     samples: Vec<f32>,
-    rate: u32,
+    format: Option<AudioFormat>,
 }
 
 impl WavDump {
-    pub fn new(rate: u32) -> Self {
-        Self {
-            samples: Vec::new(),
-            rate,
-        }
-    }
-
-    pub fn push(&mut self, samples: &[f32]) {
-        self.samples.extend_from_slice(samples);
+    pub fn push(&mut self, samples: &Samples<'_>) {
+        let format = *self.format.get_or_insert(samples.format());
+        debug_assert_eq!(
+            format,
+            samples.format(),
+            "core changed audio format mid-run"
+        );
+        self.samples.extend_from_slice(samples.interleaved());
     }
 
     /// Write the WAV and return a one-line summary (duration, peak, RMS).
     pub fn write(&self, path: &Path) -> Result<String> {
+        let format = self.format.unwrap_or(AudioFormat {
+            sample_rate: 48_000,
+            channels: Channels::Mono,
+        });
+        let channels = format.channels.count();
+        let rate = format.sample_rate;
         let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: self.rate,
+            channels: channels as u16,
+            sample_rate: rate,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
@@ -412,10 +431,11 @@ impl WavDump {
         w.finalize()?;
         let n = self.samples.len().max(1);
         Ok(format!(
-            "wav: {} samples @ {} Hz = {:.3} s | peak {:.3} ({:.1} dBFS) | rms {:.4} | clipped {}",
+            "wav: {} samples @ {} Hz{} = {:.3} s | peak {:.3} ({:.1} dBFS) | rms {:.4} | clipped {}",
             self.samples.len(),
-            self.rate,
-            self.samples.len() as f64 / f64::from(self.rate),
+            rate,
+            if channels > 1 { " stereo" } else { "" },
+            (self.samples.len() / channels) as f64 / f64::from(rate),
             peak,
             20.0 * f64::from(peak.max(1e-9)).log10(),
             (sq / n as f64).sqrt(),
@@ -500,7 +520,11 @@ mod tests {
         let mut p = Pacer::new(None, "muted", 60.0988, DEFAULT_TARGET_MS);
         assert_eq!(p.label(), "muted");
         assert_eq!(p.sample_rate(), None);
-        p.push(&[0.1; 800]); // no-op
+        let fmt = AudioFormat {
+            sample_rate: 48_000,
+            channels: Channels::Mono,
+        };
+        p.push(&Samples::new(&[0.1; 800], fmt).unwrap()); // no-op
         assert!(!p.behind());
         let t = Instant::now();
         p.wait();

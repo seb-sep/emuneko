@@ -42,7 +42,8 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use flate2::{Compression, write::ZlibEncoder};
 
-use crate::render::{Renderer, Source, Stats};
+use crate::core::{BYTES_PER_PIXEL, Frame};
+use crate::render::{Rendered, Renderer, Stats};
 use crate::term::{self, Replies};
 
 /// Max base64 payload bytes per escape code (protocol limit).
@@ -254,6 +255,9 @@ pub struct KittyGfx {
     /// If false (offline benchmarks), don't touch shm or global cleanup state.
     live: bool,
     id: u32,
+    /// Terminal area in cells, from `set_area`.
+    term: (usize, usize),
+    /// (cols, rows, src_w, src_h, cell px bits) the placement was computed for.
     area: (usize, usize, usize, usize, (u64, u64)),
     place: Placement,
     /// Cropped RGB of the last frame sent; `None` forces a send.
@@ -291,6 +295,7 @@ impl KittyGfx {
             live: true,
             // Fairly unique per process so we don't clobber other programs' images.
             id: 0x4e45_0000 | (std::process::id() & 0xffff),
+            term: (0, 0),
             area: (0, 0, 0, 0, (0, 0)),
             place: Placement::default(),
             prev: None,
@@ -381,13 +386,32 @@ impl KittyGfx {
         }
     }
 
-    fn crop(&mut self, src: &Source<'_>) {
-        let (_, _, w, h, _) = self.area;
+    /// Recompute the placement if the terminal area, cell size or source
+    /// size changed.
+    fn fit(&mut self, src_w: usize, src_h: usize) {
+        let (cols, rows) = self.term;
+        let (cw, ch) = self.cell_px();
+        let key = (cols, rows, src_w, src_h, (cw.to_bits(), ch.to_bits()));
+        if key == self.area {
+            return;
+        }
+        let first = self.area.0 == 0;
+        self.area = key;
+        let p = self.compute_place(cols, rows, src_w, src_h, (cw, ch));
+        if p != self.place {
+            self.place = p;
+            // Old placement may be elsewhere / a different size: remove it.
+            self.need_delete = !first;
+        }
+        self.prev = None;
+    }
+
+    /// Copy the frame into `cur` as tightly packed RGB (kitty's `f=24`).
+    fn pack_rgb(&mut self, frame: &Frame<'_>) {
         self.cur.clear();
-        self.cur.reserve(w * h * 3);
-        for y in 0..h {
-            let row = (src.y0 + y) * src.stride_px + src.x0;
-            for px in src.rgba[row * 4..(row + w) * 4].chunks_exact(4) {
+        self.cur.reserve(frame.width() * frame.height() * 3);
+        for y in 0..frame.height() {
+            for px in frame.row(y).chunks_exact(BYTES_PER_PIXEL) {
                 self.cur.extend_from_slice(&px[..3]);
             }
         }
@@ -471,37 +495,28 @@ fn upscale(src: &[u8], w: usize, h: usize, k: usize, dst: &mut Vec<u8>) {
 }
 
 impl Renderer for KittyGfx {
-    fn layout(&mut self, cols: usize, rows: usize, src_w: usize, src_h: usize) {
-        let (cw, ch) = self.cell_px();
-        let key = (cols, rows, src_w, src_h, (cw.to_bits(), ch.to_bits()));
-        if key == self.area {
-            return;
-        }
-        let first = self.area.0 == 0;
-        self.area = key;
-        let p = self.compute_place(cols, rows, src_w, src_h, (cw, ch));
-        if p != self.place {
-            self.place = p;
-            // Old placement may be elsewhere / a different size: remove it.
-            self.need_delete = !first;
-        }
-        self.prev = None;
+    fn set_area(&mut self, cols: usize, rows: usize) {
+        self.term = (cols, rows);
     }
 
     fn invalidate(&mut self) {
         self.prev = None;
     }
 
-    fn render(&mut self, src: &Source<'_>, full: bool) -> Stats {
+    fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_> {
         self.out.clear();
-        self.crop(src);
+        self.fit(frame.width(), frame.height());
+        self.pack_rgb(frame);
         if !full && self.prev.as_deref() == Some(&self.cur[..]) {
             self.skipped += 1;
             self.last_sent = false;
-            return Stats {
-                bytes: 0,
-                cells_changed: 0,
-                cells_total: self.place.cols * self.place.rows,
+            return Rendered {
+                bytes: &self.out,
+                stats: Stats {
+                    bytes: 0,
+                    cells_changed: 0,
+                    cells_total: self.place.cols * self.place.rows,
+                },
             };
         }
         self.out.extend_from_slice(b"\x1b[?2026h");
@@ -526,22 +541,22 @@ impl Renderer for KittyGfx {
         self.prev = Some(prev);
         self.sent += 1;
         self.last_sent = true;
-        Stats {
-            bytes: self.out.len(),
-            cells_changed: self.place.cols * self.place.rows,
-            cells_total: self.place.cols * self.place.rows,
+        let cells = self.place.cols * self.place.rows;
+        Rendered {
+            bytes: &self.out,
+            stats: Stats {
+                bytes: self.out.len(),
+                cells_changed: cells,
+                cells_total: cells,
+            },
         }
-    }
-
-    fn out(&self) -> &[u8] {
-        &self.out
     }
 
     fn image_cells(&self) -> (usize, usize) {
         (self.place.cols, self.place.rows)
     }
 
-    fn detail(&self, _last: &Stats) -> String {
+    fn detail(&self) -> String {
         let (pw, ph) = self.pixel_size();
         let payload = match self.transmit {
             Transmit::Shm => format!("{} KB shm", self.last_payload / 1024),
@@ -598,31 +613,30 @@ mod tests {
         );
     }
 
-    fn frame(v: u8) -> Vec<u8> {
-        vec![v; 256 * 240 * 4]
-    }
-
     #[test]
     fn direct_chunks_and_skip() {
         let mut k = KittyGfx::offline(false, Some(1), (8, 16));
-        k.layout(100, 40, 256, 224);
-        let fb = frame(7);
-        let src = Source {
-            rgba: &fb,
-            stride_px: 256,
-            x0: 0,
-            y0: 8,
-        };
-        let s = k.render(&src, false);
-        assert!(s.bytes > 0);
-        let out = String::from_utf8(k.out().to_vec()).unwrap();
+        k.set_area(100, 40);
+        let fb = vec![7u8; 256 * 240 * 4];
+        let full = Frame::packed(&fb, 256, 240).unwrap();
+        let src = full
+            .crop(crate::core::Rect {
+                x: 0,
+                y: 8,
+                w: 256,
+                h: 224,
+            })
+            .unwrap();
+        let r = k.render(&src, false);
+        assert_eq!(r.stats.bytes, r.bytes.len());
+        let out = String::from_utf8(r.bytes.to_vec()).unwrap();
         assert!(out.starts_with("\x1b[?2026h") && out.ends_with("\x1b[?2026l"));
         assert!(out.contains("a=T,") && out.contains("q=2") && out.contains("o=z"));
+        assert!(out.contains("s=256,v=224,"));
         // Same frame again: nothing sent.
-        assert_eq!(k.render(&src, false).bytes, 0);
-        assert!(k.out().is_empty());
+        assert!(k.render(&src, false).bytes.is_empty());
         // Forced: sent again.
-        assert!(k.render(&src, true).bytes > 0);
+        assert!(!k.render(&src, true).bytes.is_empty());
     }
 
     #[test]

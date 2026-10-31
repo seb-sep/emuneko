@@ -5,6 +5,8 @@
 //! Output is diffed against the previous frame so only changed cells are
 //! re-emitted, and redundant SGR color sequences are skipped.
 
+use crate::core::{BYTES_PER_PIXEL, Frame};
+
 pub type Rgb = [u8; 3];
 
 const UPPER_HALF: &[u8] = "▀".as_bytes();
@@ -62,25 +64,28 @@ fn itoa_buf(mut n: usize) -> Vec<u8> {
     v
 }
 
-/// Source image description: an RGBA buffer plus the sub-rectangle to show.
-pub struct Source<'a> {
-    pub rgba: &'a [u8],
-    pub stride_px: usize,
-    pub x0: usize,
-    pub y0: usize,
-}
-
+/// Per-frame encoding stats, for the status line and benchmarks.
 #[derive(Default, Clone, Copy)]
 pub struct Stats {
+    /// Bytes produced for the terminal.
     pub bytes: usize,
     pub cells_changed: usize,
     pub cells_total: usize,
 }
 
+/// One encoded frame: the bytes to write to the terminal, unchanged, plus
+/// stats. Borrowing the renderer means the bytes must be written (or copied)
+/// before the next frame is rendered.
+pub struct Rendered<'a> {
+    pub bytes: &'a [u8],
+    pub stats: Stats,
+}
+
 pub struct HalfBlock {
-    /// Terminal area available for the image, in cells.
-    cols: usize,
-    rows: usize,
+    /// Terminal area available for the image, in cells (from `set_area`).
+    area: (usize, usize),
+    /// (cols, rows, src_w, src_h) the current layout was computed for.
+    fitted: Option<(usize, usize, usize, usize)>,
     /// Output image size in pixels (rows * 2 tall at most) and its placement.
     out_w: usize,
     out_h: usize,
@@ -93,8 +98,8 @@ pub struct HalfBlock {
     scaled: Vec<Rgb>,
     /// Previously emitted (top, bottom) per cell; `None` forces a redraw.
     prev: Vec<Option<(Rgb, Rgb)>>,
-    pub out: Vec<u8>,
-    src_dims: (usize, usize),
+    out: Vec<u8>,
+    last: Stats,
     /// Integer-only scaling (sharper, but may leave more unused space).
     integer_scale: bool,
 }
@@ -102,8 +107,8 @@ pub struct HalfBlock {
 impl HalfBlock {
     pub fn new(integer_scale: bool) -> Self {
         Self {
-            cols: 0,
-            rows: 0,
+            area: (0, 0),
+            fitted: None,
             out_w: 0,
             out_h: 0,
             off_col: 0,
@@ -113,24 +118,19 @@ impl HalfBlock {
             scaled: Vec::new(),
             prev: Vec::new(),
             out: Vec::with_capacity(1 << 20),
-            src_dims: (0, 0),
+            last: Stats::default(),
             integer_scale,
         }
     }
 
-    /// Image size in cells (cols, rows) after the last layout.
-    pub fn image_cells(&self) -> (usize, usize) {
-        (self.out_w, self.out_h / 2)
-    }
-
-    /// Recompute the scaling layout for a terminal area of `cols` x `rows` cells.
-    pub fn layout(&mut self, cols: usize, rows: usize, src_w: usize, src_h: usize) {
-        if (cols, rows) == (self.cols, self.rows) && (src_w, src_h) == self.src_dims {
+    /// Recompute the scaling layout if the terminal area or source size changed.
+    fn fit(&mut self, src_w: usize, src_h: usize) {
+        let (cols, rows) = self.area;
+        let key = (cols, rows, src_w, src_h);
+        if self.fitted == Some(key) {
             return;
         }
-        self.cols = cols;
-        self.rows = rows;
-        self.src_dims = (src_w, src_h);
+        self.fitted = Some(key);
 
         // A cell is roughly twice as tall as it is wide, so 1 cell = 1x2 square
         // pixels. Fit the source into cols x (rows * 2) pixels, preserving aspect.
@@ -146,8 +146,8 @@ impl HalfBlock {
 
         self.out_w = out_w;
         self.out_h = out_h;
-        self.off_col = (cols - out_w) / 2;
-        self.off_row = (rows - out_h / 2) / 2;
+        self.off_col = cols.saturating_sub(out_w) / 2;
+        self.off_row = rows.saturating_sub(out_h / 2) / 2;
 
         let ranges = |out: usize, src: usize| -> Vec<(usize, usize)> {
             (0..out)
@@ -164,22 +164,16 @@ impl HalfBlock {
         self.invalidate();
     }
 
-    /// Force the next frame to redraw every cell (e.g. after resize/clear).
-    pub fn invalidate(&mut self) {
-        self.prev = vec![None; (self.out_w) * (self.out_h / 2)];
-    }
-
-    fn scale(&mut self, src: &Source<'_>) {
+    fn scale(&mut self, frame: &Frame<'_>) {
         for (oy, &(ya, yb)) in self.y_ranges.iter().enumerate() {
             for (ox, &(xa, xb)) in self.x_ranges.iter().enumerate() {
                 let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
                 for sy in ya..yb {
-                    let row = (src.y0 + sy) * src.stride_px;
-                    for sx in xa..xb {
-                        let i = (row + src.x0 + sx) * 4;
-                        r += src.rgba[i] as u32;
-                        g += src.rgba[i + 1] as u32;
-                        b += src.rgba[i + 2] as u32;
+                    let row = &frame.row(sy)[xa * BYTES_PER_PIXEL..xb * BYTES_PER_PIXEL];
+                    for px in row.chunks_exact(BYTES_PER_PIXEL) {
+                        r += px[0] as u32;
+                        g += px[1] as u32;
+                        b += px[2] as u32;
                     }
                 }
                 let n = ((yb - ya) * (xb - xa)) as u32;
@@ -188,10 +182,11 @@ impl HalfBlock {
         }
     }
 
-    /// Render a frame into `self.out` as an ANSI byte stream. If `full` is set,
-    /// every cell is emitted regardless of the previous frame.
-    pub fn render(&mut self, src: &Source<'_>, full: bool) -> Stats {
-        self.scale(src);
+    /// Encode a frame as an ANSI byte stream. If `full` is set, every cell is
+    /// emitted regardless of the previous frame.
+    fn encode(&mut self, frame: &Frame<'_>, full: bool) -> Stats {
+        self.fit(frame.width(), frame.height());
+        self.scale(frame);
         let out = &mut self.out;
         out.clear();
         // Begin synchronized update (DEC mode 2026) so the terminal presents the
@@ -271,44 +266,47 @@ impl HalfBlock {
     }
 }
 
-/// What `run()` needs from a renderer, so it can drive either the half-block
-/// or the kitty graphics backend.
+/// A terminal video backend. It only knows about RGBA frames and terminal
+/// cells, never about the core that produced the frame.
 pub trait Renderer {
-    /// Fit a `src_w` x `src_h` image into `cols` x `rows` cells. Cheap to call
-    /// every frame; only recomputes when something changed.
-    fn layout(&mut self, cols: usize, rows: usize, src_w: usize, src_h: usize);
+    /// Terminal area available for the image, in cells. Cheap to call every
+    /// frame; the layout is only recomputed when the area or the frame size
+    /// changes.
+    fn set_area(&mut self, cols: usize, rows: usize);
     /// Force the next frame to be fully re-sent (e.g. after a screen clear).
     fn invalidate(&mut self);
-    /// Encode a frame into [`Renderer::out`]. `full` disables diffing/skipping.
-    fn render(&mut self, src: &Source<'_>, full: bool) -> Stats;
-    /// Bytes to write to the terminal for the last rendered frame.
-    fn out(&self) -> &[u8];
-    /// Image size in cells after the last layout.
+    /// Encode `frame`, scaled to fit the area. `full` disables diffing/skipping.
+    /// Encoding goes to an in-memory buffer and can't fail; writing the
+    /// returned bytes to the terminal is the caller's job.
+    fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_>;
+    /// Image size in cells after the last render.
     fn image_cells(&self) -> (usize, usize);
     /// Renderer-specific part of the status line.
-    fn detail(&self, last: &Stats) -> String;
+    fn detail(&self) -> String;
 }
 
 impl Renderer for HalfBlock {
-    fn layout(&mut self, cols: usize, rows: usize, src_w: usize, src_h: usize) {
-        HalfBlock::layout(self, cols, rows, src_w, src_h)
+    fn set_area(&mut self, cols: usize, rows: usize) {
+        self.area = (cols, rows);
     }
     fn invalidate(&mut self) {
-        HalfBlock::invalidate(self)
+        self.prev = vec![None; (self.out_w) * (self.out_h / 2)];
     }
-    fn render(&mut self, src: &Source<'_>, full: bool) -> Stats {
-        HalfBlock::render(self, src, full)
-    }
-    fn out(&self) -> &[u8] {
-        &self.out
+    fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_> {
+        let stats = self.encode(frame, full);
+        self.last = stats;
+        Rendered {
+            bytes: &self.out,
+            stats,
+        }
     }
     fn image_cells(&self) -> (usize, usize) {
-        HalfBlock::image_cells(self)
+        (self.out_w, self.out_h / 2)
     }
-    fn detail(&self, last: &Stats) -> String {
+    fn detail(&self) -> String {
         format!(
             "halfblock {}/{} cells",
-            last.cells_changed, last.cells_total
+            self.last.cells_changed, self.last.cells_total
         )
     }
 }

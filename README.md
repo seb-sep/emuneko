@@ -12,6 +12,25 @@ this crate is only the terminal frontend (video + input + audio output + frame p
 
 <sub>Nova the Squirrel (GPL-3.0 homebrew) at 1:1 — 256×112 cells, rendered from a `--dump` of the actual ANSI output.</sub>
 
+## Cores
+
+The frontend talks to the emulator only through the `Core` trait in
+`src/core.rs`; `src/nes.rs` (`TetanesCore`) is the only code that knows about
+tetanes. Each frame, `Core::step` takes a `PadState` of the core's button enum
+and returns a `FrameOutput`:
+
+- `Frame`: a borrowed, strided RGBA8 image (`data: &[u8]`, `width`, `height`,
+  `pitch` in bytes between rows), the same layout as libretro, SDL or FFmpeg
+  frames. `Frame::crop` is a zero-copy view; renderers only ever see frames.
+- `Samples`: f32 PCM with an `AudioFormat` (rate, mono/stereo), interleaved and
+  nominally in [-1, 1]; outputs clamp.
+
+`Core::video()` gives the frame rate (for pacing) and the visible area (the NES
+overscan crop, ignored with `--no-crop`). A core with another native pixel
+format converts to RGBA8 in its adapter. Renderers (`Renderer` in
+`src/render.rs`) take a `Frame` and a terminal area and return the bytes to
+write, so any core works with half-block and kitty graphics output.
+
 ## How it works
 
 - Each cell prints `▀` (upper half block). Foreground color = top pixel,

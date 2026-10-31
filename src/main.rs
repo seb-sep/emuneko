@@ -1,5 +1,6 @@
 mod audio;
 mod config;
+mod core;
 mod input;
 mod keys;
 mod kitty_gfx;
@@ -15,19 +16,16 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use tetanes_core::{prelude::*, video::VideoFilter};
 
 use crate::audio::{Audio, Pacer, WavDump};
+use crate::core::{Core, Frame, VideoSpec};
 use crate::input::{Command, InputState, PadButton, PadState};
 use crate::keys::{Edge, KeyboardProtocol, TermEvent};
 use crate::kitty_gfx::{GfxQuery, KittyGfx, Transmit};
-use crate::nes::NesButton;
-use crate::render::{HalfBlock, Renderer, Source, Stats};
+use crate::render::{HalfBlock, Renderer, Stats};
 
-const NES_W: usize = 256;
-const NES_H: usize = 240;
-/// NTSC NES frame rate.
-const NES_FPS: f64 = 60.0988;
+/// Sample rate for `--dump-wav`.
+const DUMP_RATE: u32 = 48_000;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum RendererMode {
@@ -114,7 +112,7 @@ struct Args {
           value_parser = clap::value_parser!(u32).range(20..=250))]
     audio_buffer_ms: u32,
 
-    /// Headless: also write the --dump run's audio to a 16-bit mono WAV at 48 kHz.
+    /// Headless: also write the --dump run's audio to a 16-bit WAV at 48 kHz.
     #[arg(long, value_name = "PATH", requires = "dump")]
     dump_wav: Option<PathBuf>,
     /// With --dump: also write the final frame (cropped, 1:1) as a PNG.
@@ -129,41 +127,17 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-
-    let mut cfg = Config::default();
-    cfg.filter = if args.ntsc {
-        VideoFilter::Ntsc
-    } else {
-        VideoFilter::Pixellate
-    };
-    // Interactive: audio unless --mute. Headless: only when a WAV is wanted.
-    let silent = match args.dump {
-        Some(_) => args.dump_wav.is_none(),
-        None => args.mute,
-    };
-    let cfg = cfg
-        .with_headless_mode(if silent {
-            HeadlessMode::NO_AUDIO
-        } else {
-            HeadlessMode::empty()
-        })
-        .with_sram_dir(None);
-    let mut deck = ControlDeck::with_config(cfg);
-    deck.load_rom_path(&args.rom)
-        .with_context(|| format!("loading ROM {}", args.rom.display()))?;
-
-    if let Some(n) = args.dump {
-        return dump(&mut deck, &args, n);
+    // Only one core so far; this is where the ROM type would pick another.
+    let mut core = nes::TetanesCore::load(&args.rom, args.ntsc)?;
+    match args.dump {
+        Some(n) => dump(&mut core, &args, n),
+        None => run(&mut core, &args),
     }
-    run(&mut deck, &args)
 }
 
-fn crop_rect(args: &Args) -> (usize, usize) {
-    if args.no_crop {
-        (0, NES_H)
-    } else {
-        (8, NES_H - 16)
-    }
+/// The part of a frame to show, honoring `--no-crop`.
+fn shown<'a>(frame: Frame<'a>, spec: &VideoSpec, args: &Args) -> Frame<'a> {
+    core::visible(frame, spec, args.no_crop)
 }
 
 // --------------------------------------------------------------------------
@@ -183,33 +157,31 @@ fn parse_holds<B: PadButton>(holds: &[String]) -> Result<Vec<(B, u32, u32)>> {
         .collect()
 }
 
-fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
+fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
     let (cols, rows) = args
         .dump_size
         .split_once('x')
         .context("--dump-size must be COLSxROWS")?;
     let (cols, rows): (usize, usize) = (cols.parse()?, rows.parse()?);
-    let holds = parse_holds::<NesButton>(&args.holds)?;
-    let (y0, h) = crop_rect(args);
+    let holds = parse_holds::<C::Button>(&args.holds)?;
+    let spec = core.video();
+    core.set_audio(args.dump_wav.is_some().then_some(DUMP_RATE));
 
     let mut hb = HalfBlock::new(args.integer_scale);
-    hb.layout(cols, rows, NES_W, h);
+    hb.set_area(cols, rows);
 
     let mut diff_total = 0usize;
     let mut full_total = 0usize;
     let mut emu_time = Duration::ZERO;
     let mut render_time = Duration::ZERO;
     let mut last = Stats::default();
-    let mut wav = args
-        .dump_wav
-        .as_ref()
-        .map(|_| WavDump::new(tetanes_core::apu::Apu::DEFAULT_SAMPLE_RATE as u32));
+    let mut wav = args.dump_wav.as_ref().map(|_| WavDump::default());
     // `--renderer kitty` in dump mode: also measure what the kitty renderer
     // would send in direct mode (the dump itself stays half-block ANSI).
     let mut kitty = (args.renderer == RendererMode::Kitty)
         .then(|| KittyGfx::offline(args.integer_scale, args.kitty_upscale, (8, 16)));
     if let Some(k) = &mut kitty {
-        k.layout(cols, rows, NES_W, h);
+        k.set_area(cols, rows);
     }
     let (mut k_bytes, mut k_sent, mut k_time) = (0usize, 0u32, Duration::ZERO);
     for f in 0..frames {
@@ -219,66 +191,54 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
                 pad.insert(b);
             }
         }
-        nes::set_pad(deck, pad);
         let t = Instant::now();
-        let _ = deck.clock_frame()?;
+        let out = core.step(pad)?;
         emu_time += t.elapsed();
-        if let Some(w) = &mut wav {
-            w.push(deck.audio_samples());
+        if let (Some(w), Some(a)) = (&mut wav, &out.audio) {
+            w.push(a);
         }
-        let fb = deck.frame_buffer();
-        let src = Source {
-            rgba: fb,
-            stride_px: NES_W,
-            x0: 0,
-            y0,
-        };
+        let src = shown(out.video, &spec, args);
         let t = Instant::now();
-        let s = hb.render(&src, args.no_diff);
+        let s = hb.render(&src, args.no_diff).stats;
         render_time += t.elapsed();
         diff_total += s.bytes;
         last = s;
         if let Some(k) = &mut kitty {
             let t = Instant::now();
-            k_bytes += k.render(&src, args.no_diff).bytes;
+            k_bytes += k.render(&src, args.no_diff).stats.bytes;
             k_time += t.elapsed();
             k_sent += u32::from(k.last_sent());
         }
         // Measure what a full redraw would have cost without disturbing diff state.
         let mut hb_full = HalfBlock::new(args.integer_scale);
-        hb_full.layout(cols, rows, NES_W, h);
-        full_total += hb_full.render(&src, true).bytes;
+        hb_full.set_area(cols, rows);
+        full_total += hb_full.render(&src, true).stats.bytes;
     }
 
     // Final frame as a full redraw so the dump is a standalone picture.
-    let fb = deck.frame_buffer();
-    let src = Source {
-        rgba: fb,
-        stride_px: NES_W,
-        x0: 0,
-        y0,
-    };
+    let src = shown(core.frame(), &spec, args);
     let mut hb_out = HalfBlock::new(args.integer_scale);
-    hb_out.layout(cols, rows, NES_W, h);
-    hb_out.render(&src, true);
+    hb_out.set_area(cols, rows);
+    let picture = hb_out.render(&src, true).bytes.to_vec();
     let (iw, ih) = hb_out.image_cells();
     let mut stdout = io::stdout().lock();
     // Re-encode as plain lines (no absolute cursor moves) so it can be `cat`ed.
-    stdout.write_all(&linearize(&hb_out.out, ih))?;
+    stdout.write_all(&linearize(&picture, ih))?;
     stdout.flush()?;
 
     let n = frames.max(1) as f64;
+    let fps = spec.frame_rate;
     eprintln!(
         "image: {iw}x{ih} cells ({}x{} px) | frames: {frames}\n\
-         avg bytes/frame: diffed {:.0} B, full {:.0} B  => at 60 fps: {:.2} MB/s vs {:.2} MB/s\n\
+         avg bytes/frame: diffed {:.0} B, full {:.0} B  => at {fps:.0} fps: {:.2} MB/s vs {:.2} MB/s\n\
          last frame: {}/{} cells changed\n\
          avg emu {:.3} ms/frame, avg render {:.3} ms/frame",
         iw,
         ih * 2,
         diff_total as f64 / n,
         full_total as f64 / n,
-        diff_total as f64 / n * 60.0 / 1e6,
-        full_total as f64 / n * 60.0 / 1e6,
+        diff_total as f64 / n * fps / 1e6,
+        full_total as f64 / n * fps / 1e6,
         last.cells_changed,
         last.cells_total,
         emu_time.as_secs_f64() * 1e3 / n,
@@ -293,29 +253,29 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         eprintln!(
             "kitty direct (zlib+base64), {pw}x{ph} px over {ic}x{ir} cells (8x16 px cells):\n  \
              sent {k_sent}/{frames} frames (rest unchanged) | avg {:.0} B/frame overall, {:.0} B per sent frame \
-             => {:.2} MB/s @ 60 fps | encode {:.3} ms/sent frame\n  \
+             => {:.2} MB/s @ {fps:.0} fps | encode {:.3} ms/sent frame\n  \
              shm would move {} B/sent frame through shared memory (+ ~130 B escape on the tty)",
             k_bytes as f64 / n,
             k_bytes as f64 / f64::from(k_sent.max(1)),
-            k_bytes as f64 / n * 60.0 / 1e6,
+            k_bytes as f64 / n * fps / 1e6,
             k_time.as_secs_f64() * 1e3 / f64::from(k_sent.max(1)),
             pw * ph * 3,
         );
     }
     if let Some(path) = &args.dump_png {
-        write_png(path, &src, NES_W, h)?;
+        write_png(path, &src)?;
     }
     Ok(())
 }
 
-/// Write the source rectangle as an 8-bit RGB PNG (no external encoder needed).
-fn write_png(path: &std::path::Path, src: &Source<'_>, w: usize, h: usize) -> Result<()> {
+/// Write a frame as an 8-bit RGB PNG (no external encoder needed).
+fn write_png(path: &std::path::Path, frame: &Frame<'_>) -> Result<()> {
     use flate2::{Compression, Crc, write::ZlibEncoder};
+    let (w, h) = (frame.width(), frame.height());
     let mut raw = Vec::with_capacity((w * 3 + 1) * h);
     for y in 0..h {
         raw.push(0); // filter: none
-        let row = (src.y0 + y) * src.stride_px + src.x0;
-        for px in src.rgba[row * 4..(row + w) * 4].chunks_exact(4) {
+        for px in frame.row(y).chunks_exact(core::BYTES_PER_PIXEL) {
             raw.extend_from_slice(&px[..3]);
         }
     }
@@ -484,30 +444,29 @@ fn restore_terminal() {
     term::teardown(&kitty_gfx::shutdown());
 }
 
-fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
+fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
     let (config, path) = config::Config::load(args.config.as_deref())?;
-    let keymap = config.keymap::<NesButton>().with_context(|| match &path {
+    let keymap = config.keymap::<C::Button>().with_context(|| match &path {
         Some(p) => format!("in config {}", p.display()),
         None => "in built-in bindings".into(),
     })?;
 
     // Open audio before entering the alternate screen so errors stay visible.
+    let spec = core.video();
+    let fps = spec.frame_rate;
     let mut pacer = if args.mute {
-        Pacer::new(None, "muted", NES_FPS, args.audio_buffer_ms)
+        Pacer::new(None, "muted", fps, args.audio_buffer_ms)
     } else {
         match Audio::open(args.volume.clamp(0.0, 1.0)) {
-            Ok(a) => Pacer::new(Some(a), "", NES_FPS, args.audio_buffer_ms),
+            Ok(a) => Pacer::new(Some(a), "", fps, args.audio_buffer_ms),
             Err(e) => {
                 eprintln!("audio disabled: {e:#}");
-                Pacer::new(None, "no audio", NES_FPS, args.audio_buffer_ms)
+                Pacer::new(None, "no audio", fps, args.audio_buffer_ms)
             }
         }
     };
-    match pacer.sample_rate() {
-        Some(rate) => deck.set_sample_rate(rate as f32),
-        None => deck.set_headless_mode(HeadlessMode::NO_AUDIO),
-    }
+    core.set_audio(pacer.sample_rate());
 
     let mut session = Session::enter(args.renderer, args.kitty_transmit)?;
     let default_hook = std::panic::take_hook();
@@ -516,7 +475,6 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         default_hook(info);
     }));
 
-    let (y0, h) = crop_rect(args);
     let mut hb: Box<dyn Renderer> = match session.gfx {
         Some((t, cell_px)) => Box::new(KittyGfx::new(
             t,
@@ -575,7 +533,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                                 pacer.set_paused(paused);
                             }
                             Command::Reset => {
-                                deck.reset(ResetKind::Soft);
+                                core.reset();
                                 pacer.clear();
                             }
                             Command::ToggleStats => {
@@ -596,11 +554,9 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             need_clear = true;
         }
         let status_rows = usize::from(show_stats);
-        hb.layout(
+        hb.set_area(
             tc as usize,
             (tr as usize).saturating_sub(status_rows).max(1),
-            NES_W,
-            h,
         );
         if need_clear {
             write!(stdout, "{}{}", term::SGR_RESET, term::CLEAR_SCREEN)?;
@@ -613,26 +569,21 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         let sampled = input.sample();
         if !paused {
             pad = sampled;
-            nes::set_pad(deck, pad);
-            let _ = deck.clock_frame()?;
-            pacer.push(deck.audio_samples());
+            if let Some(a) = core.step(pad)?.audio {
+                pacer.push(&a);
+            }
             win_frames += 1;
         }
 
         // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
         let behind = pacer.behind();
         if !behind {
-            let fb = deck.frame_buffer();
-            let src = Source {
-                rgba: fb,
-                stride_px: NES_W,
-                x0: 0,
-                y0,
-            };
+            let src = shown(core.frame(), &spec, args);
             let t = Instant::now();
-            let last = hb.render(&src, args.no_diff);
+            let r = hb.render(&src, args.no_diff);
             win_render += t.elapsed();
-            stdout.write_all(hb.out())?;
+            stdout.write_all(r.bytes)?;
+            let last = r.stats;
             win_bytes += last.bytes;
             win_drawn += 1;
 
@@ -643,7 +594,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                     pad.display(),
                     pacer.label(),
                     last.bytes,
-                    hb.detail(&last),
+                    hb.detail(),
                     if paused { " | PAUSED" } else { "" },
                 );
                 let line: String = line.chars().take(tc as usize).collect();
