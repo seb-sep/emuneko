@@ -63,7 +63,11 @@ src/
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
 │   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
 │   ├── nes.rs         TetanesCore and NesButton
-│   └── gba.rs         GbaCore (mGBA), GbaButton, save-type selection
+│   └── gba/
+│       ├── mod.rs        GbaButton
+│       ├── gba_core.rs   GbaCore (mGBA behind the Core trait)
+│       ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
+│       └── vfile.rs      SaveFile: our VFile for mGBA, atomic .sav writes
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
 │   ├── halfblock.rs   ▀ truecolor renderer
@@ -87,7 +91,7 @@ tests/roms/flashcount/ tiny public-domain GBA test ROMs and their source
 
 The frontend talks to the emulator only through the `Core` trait in
 `src/cores/mod.rs`; `src/cores/nes.rs` (`TetanesCore`) is the only code that knows about
-tetanes, and `src/cores/gba.rs` (`GbaCore`) the only code outside
+tetanes, and `src/cores/gba/` (`GbaCore`) the only code outside
 `crates/mgba-sys` that knows about mGBA. `main.rs` picks the core from the ROM
 (`src/rom.rs`) and runs the same generic `run`/`dump` for either. Each frame, `Core::step` takes a `PadState` of the core's button enum
 and returns a `FrameOutput`:
@@ -234,7 +238,7 @@ both lines. Ctrl-C always quits.
 
 How it's built: each console has a fixed button enum implementing `PadButton`
 (`NesButton` in `src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and
-`GbaButton` in `src/cores/gba.rs`, `"gba"`, with `l` and `r` besides the NES
+`GbaButton` in `src/cores/gba/mod.rs`, `"gba"`, with `l` and `r` besides the NES
 buttons), and its `[bind.<console>]` section deserializes straight into it, as
 `[commands]` does into `Command` and `[graphics]` into `RendererMode` and
 `TransmitMode`. An unknown button, command, key or value is a serde error with
@@ -315,13 +319,22 @@ extension: `Game.gba` → `Game.sav`, and for a zip, next to the zip:
 the raw save memory, the format mGBA, VBA-M and flash carts use, so existing
 saves can be dropped in.
 
-It is opened (created if missing) before the first reset, and mGBA maps it
-into memory and writes through, so a save made in-game is on disk as soon as
-the game writes it, and survives quitting with `q`/Esc, Ctrl-C, an error, or
-even the process being killed. On exit the core is deinitialized (which syncs
-the mapping) from `Drop`, so every path out of emuneko closes it cleanly. A
-`.sav` that emuneko created is removed again if it's still empty on exit (a
-game without save memory, or one whose save type was never determined).
+emuneko reads the file at startup and gives mGBA its own save `VFile`
+(`src/cores/gba/vfile.rs`): an in-memory buffer that mGBA maps and the game
+writes through. mGBA calls its `sync` about 15 frames (a quarter second)
+after the game's last write; that, the RTC block mGBA appends after it, and
+closing the core on exit (`Drop`, on every path out: `q`/Esc, Ctrl-C, an
+error) write the file **atomically**: `Game.sav.tmp` with the exact bytes,
+fsync, rename over `Game.sav`, fsync the directory. A crash or power loss
+leaves the previous save or the new one, never a half-written file. The
+flip side: if emuneko is killed within that quarter second after an in-game
+save, that save is lost (the previous one stays intact).
+
+A file is only written when its contents changed, and no `.sav` is created
+until the game actually saves (a game without save memory leaves nothing
+behind). If a write fails (read-only directory, disk full), the old file is
+kept, the status line shows `WRITE FAILED`, and the error is printed on
+exit; emuneko retries on the next save and on exit.
 
 The save type is decided in this order, and only forced on mGBA if it's still
 unknown after mGBA's own detection:
@@ -335,7 +348,9 @@ unknown after mGBA's own detection:
 4. Otherwise mGBA autodetects from the game's first save access.
 
 EEPROM games start as 4 Kbit and grow to 64 Kbit when the game uses the larger
-addressing. `R` (reset) keeps the save and re-applies the chosen type.
+addressing, and an autodetected Flash 512 Kbit grows to 1 Mbit on the first
+bank switch; the file grows with them. `R` (reset) keeps the save and
+re-applies the chosen type.
 
 ## Audio
 

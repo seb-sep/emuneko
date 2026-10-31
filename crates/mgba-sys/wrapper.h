@@ -7,7 +7,10 @@
 #include <mgba/core/blip_buf.h>
 #include <mgba/gba/core.h>
 #include <mgba-util/vfs.h>
+#include <mgba/core/serialize.h>
 // Internal headers: the save type (read back and forced), the audio sample
 // interval, GBAIsROM/GBAIsBIOS. Not stable API; pinned with the submodule.
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/savedata.h>
+// Cartridge overrides (tests force HW_RTC through GBAOverrideApply).
+#include <mgba/internal/gba/overrides.h>
