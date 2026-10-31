@@ -11,6 +11,7 @@ use crate::input::config::Config;
 use crate::input::{Keymap, PadButton, PadState};
 
 pub mod frame;
+pub mod gba;
 pub mod nes;
 pub mod samples;
 
@@ -41,7 +42,10 @@ impl Console {
 }
 
 /// Every console. Adding one here is all the config needs.
-pub const CONSOLES: &[Console] = &[Console::of::<nes::NesButton>()];
+pub const CONSOLES: &[Console] = &[
+    Console::of::<nes::NesButton>(),
+    Console::of::<gba::GbaButton>(),
+];
 
 /// Resolve `cfg` for console `B`, after rejecting unknown `[bind.*]`
 /// sections and checking every known console's bindings.
@@ -97,6 +101,11 @@ pub trait Core {
 
     /// Soft reset (the console's reset button).
     fn reset(&mut self);
+
+    /// Extra status-line text (e.g. the save type), if the core has any.
+    fn status(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The part of `frame` to show: `spec.visible` unless `full`, falling back to
@@ -134,6 +143,8 @@ mod tests {
     fn example_file_is_defaults() {
         let text = include_str!("../../config.example.toml");
         assert_eq!(nes(text).unwrap(), nes("").unwrap());
+        let gba = |t: &str| keymap::<gba::GbaButton>(&Config::parse(t).unwrap()).unwrap();
+        assert_eq!(gba(text), gba(""));
         let cfg = Config::parse(text).unwrap();
         for c in CONSOLES {
             assert!(text.contains(&format!("[bind.{}]", c.name)), "{}", c.name);
@@ -159,10 +170,29 @@ mod tests {
     }
 
     #[test]
+    fn gba_section() {
+        // The README's example: assigning `q` to L takes it from quit.
+        let toml = "[bind.gba]\nl = [\"q\", \"u\"]\nr = \"e\"\n";
+        let km = keymap::<gba::GbaButton>(&Config::parse(toml).unwrap()).unwrap();
+        let b = |c| km.get(PhysKey::Char(c));
+        assert_eq!(b('q'), Some(Action::Button(gba::GbaButton::L)));
+        assert_eq!(b('e'), Some(Action::Button(gba::GbaButton::R)));
+        assert_eq!(b('c'), None); // L's other default is replaced
+        assert_eq!(b('k'), Some(Action::Button(gba::GbaButton::A)));
+        // The NES section is still checked, and q stays quit there.
+        assert_eq!(
+            nes(toml).unwrap().get(PhysKey::Char('q')),
+            Some(Action::Command(Command::Quit))
+        );
+    }
+
+    #[test]
     fn unknown_console() {
         let e = err("[commands]\n[bind.snes]\na = \"x\"\n");
         assert!(
-            e.contains("unknown console `snes`") && e.contains("line 2") && e.contains("`nes`"),
+            e.contains("unknown console `snes`")
+                && e.contains("line 2")
+                && e.contains("`nes`, `gba`"),
             "{e}"
         );
     }

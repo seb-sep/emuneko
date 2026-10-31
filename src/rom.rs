@@ -1,0 +1,344 @@
+//! Finding out what a ROM file is: which console (from the extension, or
+//! `--console`), and its bytes, including from inside a `.zip` (the first
+//! `.nes`/`.gba` entry). Zip support is a small reader for the common case
+//! (stored or deflated entries, no ZIP64, no encryption) on top of `flate2`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Console {
+    Nes,
+    Gba,
+}
+
+impl Console {
+    /// The console a file name's extension belongs to.
+    pub fn from_name(name: &str) -> Option<Console> {
+        let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "nes" => Some(Console::Nes),
+            "gba" | "agb" => Some(Console::Gba),
+            _ => None,
+        }
+    }
+}
+
+/// A ROM image ready for a core.
+pub struct Rom {
+    pub console: Console,
+    /// The ROM file itself, if it isn't inside an archive.
+    pub file: Option<PathBuf>,
+    /// File name of the ROM (the zip entry's name for zips).
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+/// The save file for `rom_path`: same directory and stem, `.sav` (for a
+/// zip, next to the zip).
+#[cfg_attr(not(feature = "gba"), allow(dead_code))]
+pub fn save_path(rom_path: &Path) -> PathBuf {
+    rom_path.with_extension("sav")
+}
+
+/// Read `path` and work out its console. `force` overrides the extension.
+pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let is_zip = Path::new(&name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    if is_zip {
+        let zip = Zip::parse(&data).with_context(|| format!("reading zip {}", path.display()))?;
+        let names: Vec<&str> = zip.entries.iter().map(|e| e.name.as_str()).collect();
+        let pick = zip
+            .entries
+            .iter()
+            .find(|e| match (force, Console::from_name(&e.name)) {
+                (Some(f), Some(c)) => f == c,
+                (None, Some(_)) => true,
+                (_, None) => false,
+            });
+        let Some(entry) = pick else {
+            bail!(
+                "{} has no {} ROM inside (entries: {})",
+                path.display(),
+                match force {
+                    Some(Console::Nes) => ".nes",
+                    Some(Console::Gba) => ".gba",
+                    None => ".nes or .gba",
+                },
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            );
+        };
+        let console = force.or(Console::from_name(&entry.name)).expect("picked");
+        let rom = zip
+            .extract(entry)
+            .with_context(|| format!("extracting {} from {}", entry.name, path.display()))?;
+        return Ok(Rom {
+            console,
+            file: None,
+            name: entry.name.rsplit('/').next().unwrap_or(&entry.name).into(),
+            data: rom,
+        });
+    }
+    let Some(console) = force.or(Console::from_name(&name)) else {
+        bail!(
+            "can't tell which console {} is for: expected a .nes, .gba or .zip file \
+             (or pass --console nes|gba)",
+            path.display()
+        );
+    };
+    Ok(Rom {
+        console,
+        file: Some(path.to_path_buf()),
+        name,
+        data,
+    })
+}
+
+// --------------------------------------------------------------------------
+// Minimal zip reader
+// --------------------------------------------------------------------------
+
+struct Zip<'a> {
+    data: &'a [u8],
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    name: String,
+    method: u16,
+    flags: u16,
+    crc: u32,
+    comp_size: usize,
+    size: usize,
+    local_offset: usize,
+}
+
+fn u16_at(d: &[u8], at: usize) -> Result<u16> {
+    let b = d.get(at..at + 2).context("truncated zip")?;
+    Ok(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn u32_at(d: &[u8], at: usize) -> Result<u32> {
+    let b = d.get(at..at + 4).context("truncated zip")?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+impl<'a> Zip<'a> {
+    fn parse(data: &'a [u8]) -> Result<Self> {
+        // End of central directory: 22 bytes + up to 64 KiB of comment.
+        let lo = data.len().saturating_sub(22 + 0xFFFF);
+        let eocd = (lo..=data.len().saturating_sub(22))
+            .rev()
+            .find(|&i| data[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+            .context("not a zip file (no end-of-central-directory record)")?;
+        let count = usize::from(u16_at(data, eocd + 10)?);
+        let mut at = u32_at(data, eocd + 16)? as usize;
+        ensure!(
+            at != 0xFFFF_FFFF && count != 0xFFFF,
+            "ZIP64 archives aren't supported"
+        );
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            ensure!(
+                u32_at(data, at)? == 0x0201_4b50,
+                "corrupt zip central directory"
+            );
+            let name_len = usize::from(u16_at(data, at + 28)?);
+            let extra_len = usize::from(u16_at(data, at + 30)?);
+            let comment_len = usize::from(u16_at(data, at + 32)?);
+            let name = data
+                .get(at + 46..at + 46 + name_len)
+                .context("truncated zip")?;
+            let e = Entry {
+                name: String::from_utf8_lossy(name).into_owned(),
+                flags: u16_at(data, at + 8)?,
+                method: u16_at(data, at + 10)?,
+                crc: u32_at(data, at + 16)?,
+                comp_size: u32_at(data, at + 20)? as usize,
+                size: u32_at(data, at + 24)? as usize,
+                local_offset: u32_at(data, at + 42)? as usize,
+            };
+            // Skip directories and macOS resource forks.
+            if !e.name.ends_with('/') && !e.name.starts_with("__MACOSX/") {
+                entries.push(e);
+            }
+            at += 46 + name_len + extra_len + comment_len;
+        }
+        Ok(Zip { data, entries })
+    }
+
+    fn extract(&self, e: &Entry) -> Result<Vec<u8>> {
+        ensure!(e.flags & 1 == 0, "encrypted zip entries aren't supported");
+        let d = self.data;
+        let at = e.local_offset;
+        ensure!(u32_at(d, at)? == 0x0403_4b50, "corrupt zip local header");
+        let start = at + 30 + usize::from(u16_at(d, at + 26)?) + usize::from(u16_at(d, at + 28)?);
+        let comp = d
+            .get(start..start + e.comp_size)
+            .context("truncated zip entry")?;
+        let out = match e.method {
+            0 => comp.to_vec(),
+            8 => {
+                let mut out = Vec::with_capacity(e.size);
+                flate2::read::DeflateDecoder::new(comp)
+                    .read_to_end(&mut out)
+                    .context("inflating")?;
+                out
+            }
+            m => bail!("unsupported zip compression method {m} (only stored and deflate)"),
+        };
+        ensure!(
+            out.len() == e.size,
+            "size mismatch ({} != {})",
+            out.len(),
+            e.size
+        );
+        let mut crc = flate2::Crc::new();
+        crc.update(&out);
+        ensure!(crc.sum() == e.crc, "CRC mismatch");
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// Build a zip with the given (name, data, deflate?) entries.
+    fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        let (mut out, mut central) = (Vec::new(), Vec::new());
+        for &(name, data, deflate) in entries {
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            let comp = if deflate {
+                let mut z = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+                z.write_all(data).unwrap();
+                z.finish().unwrap()
+            } else {
+                data.to_vec()
+            };
+            let method: u16 = if deflate { 8 } else { 0 };
+            let offset = out.len() as u32;
+            let common = |v: &mut Vec<u8>| {
+                v.extend(20u16.to_le_bytes()); // version needed
+                v.extend(0u16.to_le_bytes()); // flags
+                v.extend(method.to_le_bytes());
+                v.extend([0; 4]); // time, date
+                v.extend(crc.sum().to_le_bytes());
+                v.extend((comp.len() as u32).to_le_bytes());
+                v.extend((data.len() as u32).to_le_bytes());
+                v.extend((name.len() as u16).to_le_bytes());
+                v.extend(0u16.to_le_bytes()); // extra
+            };
+            out.extend(0x0403_4b50u32.to_le_bytes());
+            common(&mut out);
+            out.extend(name.as_bytes());
+            out.extend(&comp);
+            central.extend(0x0201_4b50u32.to_le_bytes());
+            central.extend(20u16.to_le_bytes()); // version made by
+            common(&mut central);
+            central.extend([0; 8]); // comment len, disk, int attrs, ext attrs (part)
+            central.extend([0; 2]);
+            central.extend(offset.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let cd_at = out.len() as u32;
+        let n = entries.len() as u16;
+        out.extend(&central);
+        out.extend(0x0605_4b50u32.to_le_bytes());
+        out.extend([0; 4]);
+        out.extend(n.to_le_bytes());
+        out.extend(n.to_le_bytes());
+        out.extend((central.len() as u32).to_le_bytes());
+        out.extend(cd_at.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out
+    }
+
+    fn tmp(name: &str, data: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("emuneko-rom-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+
+    #[test]
+    fn console_from_extension() {
+        assert_eq!(Console::from_name("a.nes"), Some(Console::Nes));
+        assert_eq!(Console::from_name("A.GBA"), Some(Console::Gba));
+        assert_eq!(Console::from_name("x.agb"), Some(Console::Gba));
+        assert_eq!(Console::from_name("x.bin"), None);
+        assert_eq!(Console::from_name("gba"), None);
+    }
+
+    #[test]
+    fn save_next_to_rom() {
+        assert_eq!(
+            save_path(Path::new("/r/Game.gba")),
+            Path::new("/r/Game.sav")
+        );
+        assert_eq!(
+            save_path(Path::new("/r/Mega Man (USA, Europe).zip")),
+            Path::new("/r/Mega Man (USA, Europe).sav")
+        );
+    }
+
+    #[test]
+    fn zip_picks_first_rom() {
+        let big: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        let z = make_zip(&[
+            ("readme.txt", b"hi", false),
+            ("dir/Game.gba", &big, true),
+            ("other.nes", b"NES\x1a", false),
+        ]);
+        let p = tmp("pick.zip", &z);
+        let rom = load(&p, None).unwrap();
+        assert_eq!(rom.console, Console::Gba);
+        assert_eq!(rom.name, "Game.gba");
+        assert!(rom.file.is_none());
+        assert_eq!(rom.data, big);
+        // --console picks the first entry for that console.
+        let rom = load(&p, Some(Console::Nes)).unwrap();
+        assert_eq!(
+            (rom.console, rom.data.as_slice()),
+            (Console::Nes, &b"NES\x1a"[..])
+        );
+    }
+
+    #[test]
+    fn errors_are_clear() {
+        let e = |p: &Path, f| format!("{:#}", load(p, f).err().unwrap());
+        let p = tmp("none.zip", &make_zip(&[("a.txt", b"x", false)]));
+        assert!(e(&p, None).contains("no .nes or .gba ROM inside (entries: a.txt)"));
+        let p = tmp("bad.zip", b"not a zip at all, just some bytes here");
+        assert!(e(&p, None).contains("not a zip file"));
+        let p = tmp("game.bin", b"x");
+        let msg = e(&p, None);
+        assert!(
+            msg.contains("can't tell which console") && msg.contains("--console"),
+            "{msg}"
+        );
+        assert_eq!(load(&p, Some(Console::Gba)).unwrap().console, Console::Gba);
+        // CRC is checked.
+        let mut z = make_zip(&[("g.gba", b"abcdef", false)]);
+        let pos = z.windows(6).position(|w| w == b"abcdef").unwrap();
+        z[pos] = b'X';
+        let p = tmp("crc.zip", &z);
+        assert!(e(&p, None).contains("CRC mismatch"));
+        assert!(e(Path::new("/nonexistent/x.gba"), None).contains("reading /nonexistent/x.gba"));
+    }
+}

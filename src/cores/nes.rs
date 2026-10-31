@@ -126,7 +126,9 @@ impl TetanesCore {
     /// instead of raw palette colors. Audio starts on at tetanes' default rate
     /// (mixing from power-on keeps the APU's output in sync); call
     /// `set_audio` to change or disable it.
-    pub fn load(rom: &Path, ntsc: bool) -> Result<Self> {
+    /// `zipped` is `(file name, bytes)` for a ROM read out of an archive;
+    /// otherwise the ROM is loaded from `rom` directly.
+    pub fn load(rom: &Path, zipped: Option<(&str, &[u8])>, ntsc: bool) -> Result<Self> {
         let mut cfg = Config::default();
         cfg.filter = if ntsc {
             VideoFilter::Ntsc
@@ -137,8 +139,11 @@ impl TetanesCore {
             .with_headless_mode(HeadlessMode::empty())
             .with_sram_dir(None);
         let mut deck = ControlDeck::with_config(cfg);
-        deck.load_rom_path(rom)
-            .with_context(|| format!("loading ROM {}", rom.display()))?;
+        match zipped {
+            None => deck.load_rom_path(rom),
+            Some((name, mut data)) => deck.load_rom(name, &mut data),
+        }
+        .with_context(|| format!("loading ROM {}", rom.display()))?;
         Ok(Self {
             deck,
             rate: Some(Apu::DEFAULT_SAMPLE_RATE as u32),

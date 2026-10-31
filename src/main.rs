@@ -2,6 +2,7 @@ mod audio;
 mod cores;
 mod graphics;
 mod input;
+mod rom;
 mod term;
 
 use std::{
@@ -13,7 +14,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use crate::audio::{Audio, Pacer, WavDump};
+use crate::audio::{Audio, Pacer, Resampler, WavDump};
 use crate::cores::{Core, Frame, VideoSpec};
 use crate::graphics::kitty::{GfxQuery, KittyGfx, Transmit};
 use crate::graphics::{HalfBlock, Renderer, Stats};
@@ -40,14 +41,28 @@ enum TransmitMode {
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "emuneko: proof-of-concept NES emulator for the terminal (half-block or kitty graphics, with audio)"
+    about = "emuneko: NES and Game Boy Advance emulator for the terminal (half-block or kitty graphics, with audio)"
 )]
 struct Args {
-    /// Path to an iNES (.nes) ROM.
+    /// Path to a ROM: iNES (.nes), Game Boy Advance (.gba), or a .zip
+    /// containing one (the first .nes/.gba entry is used).
     rom: PathBuf,
 
-    /// Show the full 240 scanlines instead of cropping 8 lines of overscan
-    /// from the top and bottom (most TVs hid them).
+    /// Which console the ROM is for, instead of guessing from the extension.
+    #[arg(long, value_enum, value_name = "CONSOLE")]
+    console: Option<rom::Console>,
+
+    /// GBA: save file to use instead of the default (the ROM's or zip's path
+    /// with a .sav extension).
+    #[arg(long, value_name = "PATH")]
+    save: Option<PathBuf>,
+
+    /// GBA: boot with this BIOS image instead of mGBA's built-in HLE BIOS.
+    #[arg(long, value_name = "PATH")]
+    bios: Option<PathBuf>,
+
+    /// NES: show the full 240 scanlines instead of cropping 8 lines of
+    /// overscan from the top and bottom (most TVs hid them).
     #[arg(long)]
     no_crop: bool,
 
@@ -55,7 +70,7 @@ struct Args {
     #[arg(long)]
     integer_scale: bool,
 
-    /// Use tetanes' NTSC composite filter instead of raw palette colors.
+    /// NES: use tetanes' NTSC composite filter instead of raw palette colors.
     /// Looks more like a CRT but changes pixels every frame, which defeats diffing.
     #[arg(long)]
     ntsc: bool,
@@ -123,11 +138,50 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    // Only one core so far; this is where the ROM type would pick another.
-    let mut core = cores::nes::TetanesCore::load(&args.rom, args.ntsc)?;
+    let rom = rom::load(&args.rom, args.console)?;
+    match rom.console {
+        rom::Console::Nes => {
+            anyhow::ensure!(
+                args.save.is_none() && args.bios.is_none(),
+                "--save and --bios only apply to GBA ROMs"
+            );
+            let zipped = rom
+                .file
+                .is_none()
+                .then(|| (rom.name.as_str(), &rom.data[..]));
+            let mut core = cores::nes::TetanesCore::load(&args.rom, zipped, args.ntsc)?;
+            drop(rom);
+            start(&mut core, &args)
+        }
+        rom::Console::Gba => start_gba(rom, &args),
+    }
+}
+
+#[cfg(feature = "gba")]
+fn start_gba(rom: rom::Rom, args: &Args) -> Result<()> {
+    anyhow::ensure!(!args.ntsc, "--ntsc only applies to NES ROMs");
+    let save = args
+        .save
+        .clone()
+        .unwrap_or_else(|| rom::save_path(&args.rom));
+    let mut core = cores::gba::GbaCore::load(rom.data, &save, args.bios.as_deref())
+        .with_context(|| format!("loading GBA ROM {}", args.rom.display()))?;
+    start(&mut core, args)
+}
+
+#[cfg(not(feature = "gba"))]
+fn start_gba(_: rom::Rom, args: &Args) -> Result<()> {
+    anyhow::bail!(
+        "{} is a Game Boy Advance ROM, but this emuneko was built without GBA support \
+         (rebuild with the default `gba` feature)",
+        args.rom.display()
+    )
+}
+
+fn start<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     match args.dump {
-        Some(n) => dump(&mut core, &args, n),
-        None => run(&mut core, &args),
+        Some(n) => dump(core, args, n),
+        None => run(core, args),
     }
 }
 
@@ -172,6 +226,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
     let mut render_time = Duration::ZERO;
     let mut last = Stats::default();
     let mut wav = args.dump_wav.as_ref().map(|_| WavDump::default());
+    let mut wav_rate = Resampler::new(DUMP_RATE);
     // `--renderer kitty` in dump mode: also measure what the kitty renderer
     // would send in direct mode (the dump itself stays half-block ANSI).
     let mut kitty = (args.renderer == RendererMode::Kitty)
@@ -190,8 +245,8 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         let t = Instant::now();
         let out = core.step(pad)?;
         emu_time += t.elapsed();
-        if let (Some(w), Some(a)) = (&mut wav, &out.audio) {
-            w.push(a);
+        if let (Some(w), Some(a)) = (&mut wav, out.audio) {
+            w.push(&wav_rate.process(a));
         }
         let src = shown(out.video, &spec, args);
         let t = Instant::now();
@@ -211,6 +266,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         full_total += hb_full.render(&src, true).stats.bytes;
     }
 
+    let status = core.status();
     // Final frame as a full redraw so the dump is a standalone picture.
     let src = shown(core.frame(), &spec, args);
     let mut hb_out = HalfBlock::new(args.integer_scale);
@@ -240,6 +296,9 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         emu_time.as_secs_f64() * 1e3 / n,
         render_time.as_secs_f64() * 1e3 / n,
     );
+    if let Some(s) = status {
+        eprintln!("{s}");
+    }
     if let (Some(w), Some(path)) = (&wav, &args.dump_wav) {
         eprintln!("{}", w.write(path)?);
     }
@@ -574,6 +633,7 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
         // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
         let behind = pacer.behind();
         if !behind {
+            let core_status = show_stats.then(|| core.status()).flatten();
             let src = shown(core.frame(), &spec, args);
             let t = Instant::now();
             let r = hb.render(&src, args.no_diff);
@@ -586,8 +646,11 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
             if show_stats {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
-                    " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
+                    " input: {input_label} | pad: {:<10}{} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
                     pad.display(),
+                    core_status
+                        .as_deref()
+                        .map_or(String::new(), |s| format!(" | {s}")),
                     pacer.label(),
                     last.bytes,
                     hb.detail(),
