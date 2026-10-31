@@ -1,7 +1,10 @@
 //! The audio output stream: a cpal stream fed from a lock-free SPSC ring
-//! buffer (`rtrb`). The emulator thread pushes mono f32 samples; the cpal
-//! callback pops them, duplicates each one to every output channel, clamps to
-//! [-1, 1], and plays silence on underrun or while paused.
+//! buffer (`rtrb`). The emulator thread pushes f32 sample frames at the
+//! device rate, stored as interleaved stereo (mono is duplicated to both
+//! sides); the cpal callback pops one frame per output frame, maps it onto
+//! the device's channels (stereo devices get L/R, mono devices the average,
+//! extra channels the average), clamps to [-1, 1], and plays silence on
+//! underrun or while paused.
 
 use std::sync::{
     Arc,
@@ -15,6 +18,11 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::cores::{Channels, Samples};
+
+/// Values per frame in the ring (L, R).
+const RING_CH: usize = 2;
+
 /// Ring capacity. Generous so pushes never drop in practice; the pacer keeps
 /// the actual level near the target.
 const RING_MS: u32 = 500;
@@ -24,7 +32,7 @@ const RING_MS: u32 = 500;
 struct Shared {
     /// Callback plays silence and leaves the queue alone.
     paused: AtomicBool,
-    /// Callback discards this many queued samples (those queued before a
+    /// Callback discards this many queued values (those queued before a
     /// reset) on its next run, keeping anything pushed since.
     flush: AtomicUsize,
     /// Output frames played as silence because the queue ran dry.
@@ -47,7 +55,7 @@ pub struct Audio {
     prod: Producer<f32>,
     shared: Arc<Shared>,
     pub sample_rate: u32,
-    /// Samples dropped because the ring was full.
+    /// Frames dropped because the ring was full.
     pub dropped: u64,
 }
 
@@ -65,7 +73,7 @@ impl Audio {
         let config: cpal::StreamConfig = supported.into();
         let sample_rate = config.sample_rate;
 
-        let (prod, cons) = RingBuffer::new((sample_rate * RING_MS / 1000) as usize);
+        let (prod, cons) = RingBuffer::new((sample_rate * RING_MS / 1000) as usize * RING_CH);
         let shared = Arc::new(Shared::default());
         shared
             .volume
@@ -92,12 +100,17 @@ impl Audio {
         })
     }
 
-    /// Mono samples currently waiting in the ring.
+    /// Sample frames currently waiting in the ring.
     pub fn queued(&self) -> usize {
+        self.queued_values() / RING_CH
+    }
+
+    fn queued_values(&self) -> usize {
         self.prod.buffer().capacity() - self.prod.slots()
     }
 
-    pub fn push(&mut self, samples: &[f32]) {
+    /// Queue mono or stereo samples, already at [`Audio::sample_rate`].
+    pub fn push(&mut self, samples: &Samples<'_>) {
         self.dropped += push_samples(&mut self.prod, samples) as u64;
     }
 
@@ -118,7 +131,9 @@ impl Audio {
     /// Drop everything queued so far (e.g. on reset); samples pushed after
     /// this call are kept.
     pub fn flush(&self) {
-        self.shared.flush.store(self.queued(), Ordering::Relaxed);
+        self.shared
+            .flush
+            .store(self.queued_values(), Ordering::Relaxed);
     }
 }
 
@@ -147,7 +162,7 @@ where
                     drain(&mut cons, n);
                     primed = false;
                 }
-                primed |= cons.slots() >= out.len() / channels.max(1);
+                primed |= cons.slots() / RING_CH >= out.len() / channels.max(1);
                 let paused = s.paused.load(Ordering::Relaxed) || !primed;
                 let short = fill(out, channels, &mut cons, paused, s.volume());
                 if short > 0 {
@@ -165,18 +180,28 @@ where
         .context("opening output stream")
 }
 
-/// Push as many samples as fit; returns how many were dropped.
-fn push_samples(prod: &mut Producer<f32>, samples: &[f32]) -> usize {
-    let n = samples.len().min(prod.slots());
+/// Push as many whole frames as fit, as stereo; returns how many frames were
+/// dropped.
+fn push_samples(prod: &mut Producer<f32>, samples: &Samples<'_>) -> usize {
+    let data = samples.interleaved();
+    let (frames, stereo) = match samples.format().channels {
+        Channels::Mono => (data.len(), false),
+        Channels::Stereo => (data.len() / 2, true),
+    };
+    let n = frames.min(prod.slots() / RING_CH);
     if n > 0
-        && let Ok(chunk) = prod.write_chunk_uninit(n)
+        && let Ok(chunk) = prod.write_chunk_uninit(n * RING_CH)
     {
-        chunk.fill_from_iter(samples[..n].iter().copied());
+        if stereo {
+            chunk.fill_from_iter(data[..n * 2].iter().copied());
+        } else {
+            chunk.fill_from_iter(data[..n].iter().flat_map(|&v| [v, v]));
+        }
     }
-    samples.len() - n
+    frames - n
 }
 
-/// Discard up to `n` queued samples.
+/// Discard up to `n` queued values.
 fn drain(cons: &mut Consumer<f32>, n: usize) {
     let n = n.min(cons.slots());
     if let Ok(chunk) = cons.read_chunk(n) {
@@ -184,9 +209,10 @@ fn drain(cons: &mut Consumer<f32>, n: usize) {
     }
 }
 
-/// Fill an interleaved output buffer from the mono queue, duplicating each
-/// sample to all channels. Returns the number of output frames that had to be
-/// silence because the queue ran dry (not counted while paused).
+/// Fill an interleaved output buffer from the stereo queue: L/R on the first
+/// two channels, their average on a mono device and on any extra channels.
+/// Returns the number of output frames that had to be silence because the
+/// queue ran dry (not counted while paused).
 fn fill<T: SizedSample + FromSample<f32>>(
     out: &mut [T],
     channels: usize,
@@ -196,18 +222,39 @@ fn fill<T: SizedSample + FromSample<f32>>(
 ) -> usize {
     let mut short = 0;
     for frame in out.chunks_mut(channels.max(1)) {
-        let v = if paused {
-            0.0
+        let (l, r) = if paused {
+            (0.0, 0.0)
         } else {
-            match cons.pop() {
-                Ok(v) => (v * volume).clamp(-1.0, 1.0),
+            match cons.read_chunk(RING_CH) {
+                Ok(c) => {
+                    let (a, b) = c.as_slices();
+                    let (l, r) = if a.len() == 2 {
+                        (a[0], a[1])
+                    } else {
+                        (a[0], b[0])
+                    };
+                    c.commit_all();
+                    (l, r)
+                }
                 Err(_) => {
                     short += 1;
-                    0.0
+                    (0.0, 0.0)
                 }
             }
         };
-        frame.fill(T::from_sample(v));
+        let side = |v: f32| T::from_sample((v * volume).clamp(-1.0, 1.0));
+        // (v + v) / 2 == v exactly, so mono sources are bit-identical to
+        // duplicating them.
+        let mid = side((l + r) / 2.0);
+        match frame {
+            [m] => *m = mid,
+            [a, b, rest @ ..] => {
+                *a = side(l);
+                *b = side(r);
+                rest.fill(mid);
+            }
+            [] => {}
+        }
     }
     short
 }
@@ -215,20 +262,45 @@ fn fill<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cores::AudioFormat;
+
+    fn mono(v: &[f32]) -> Samples<'_> {
+        let f = AudioFormat {
+            sample_rate: 48_000,
+            channels: Channels::Mono,
+        };
+        Samples::new(v, f).unwrap()
+    }
+
+    fn stereo(v: &[f32]) -> Samples<'_> {
+        let f = AudioFormat {
+            sample_rate: 48_000,
+            channels: Channels::Stereo,
+        };
+        Samples::new(v, f).unwrap()
+    }
 
     #[test]
     fn push_drops_overflow() {
-        let (mut prod, mut cons) = RingBuffer::<f32>::new(4);
-        assert_eq!(push_samples(&mut prod, &[1.0, 2.0, 3.0]), 0);
-        assert_eq!(push_samples(&mut prod, &[4.0, 5.0, 6.0]), 2);
+        let (mut prod, mut cons) = RingBuffer::<f32>::new(8); // 4 frames
+        assert_eq!(push_samples(&mut prod, &mono(&[1.0, 2.0, 3.0])), 0);
+        assert_eq!(push_samples(&mut prod, &mono(&[4.0, 5.0, 6.0])), 2);
         let got: Vec<f32> = std::iter::from_fn(|| cons.pop().ok()).collect();
-        assert_eq!(got, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(got, [1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]);
+        // Stereo frames are kept whole.
+        assert_eq!(push_samples(&mut prod, &stereo(&[1.0, 2.0, 3.0, 4.0])), 0);
+        assert_eq!(
+            push_samples(&mut prod, &stereo(&[5.0, 6.0, 7.0, 8.0, 9.0, 10.0])),
+            1
+        );
+        let got: Vec<f32> = std::iter::from_fn(|| cons.pop().ok()).collect();
+        assert_eq!(got, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
     }
 
     #[test]
     fn fill_duplicates_mono_and_pads_with_silence() {
-        let (mut prod, mut cons) = RingBuffer::<f32>::new(8);
-        push_samples(&mut prod, &[0.5, -0.5]);
+        let (mut prod, mut cons) = RingBuffer::<f32>::new(16);
+        push_samples(&mut prod, &mono(&[0.5, -0.5]));
         let mut out = [9.0f32; 8]; // 4 stereo frames
         let short = fill(&mut out, 2, &mut cons, false, 1.0);
         assert_eq!(out, [0.5, 0.5, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0]);
@@ -236,13 +308,29 @@ mod tests {
     }
 
     #[test]
+    fn fill_maps_stereo_to_device_channels() {
+        let (mut prod, mut cons) = RingBuffer::<f32>::new(16);
+        push_samples(&mut prod, &stereo(&[0.5, -0.25, 1.0, 0.0, 0.2, 0.4]));
+        let mut out = [9.0f32; 2]; // stereo device: L, R
+        fill(&mut out, 2, &mut cons, false, 1.0);
+        assert_eq!(out, [0.5, -0.25]);
+        let mut out = [9.0f32; 1]; // mono device: average
+        fill(&mut out, 1, &mut cons, false, 1.0);
+        assert_eq!(out, [0.5]);
+        let mut out = [9.0f32; 4]; // 4 channels: L, R, mid, mid
+        fill(&mut out, 4, &mut cons, false, 1.0);
+        assert!((out[0] - 0.2).abs() < 1e-6 && (out[1] - 0.4).abs() < 1e-6);
+        assert!((out[2] - 0.3).abs() < 1e-6 && (out[3] - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
     fn fill_paused_keeps_queue() {
         let (mut prod, mut cons) = RingBuffer::<f32>::new(8);
-        push_samples(&mut prod, &[0.5, 0.25]);
+        push_samples(&mut prod, &mono(&[0.5, 0.25]));
         let mut out = [1i16; 4];
         assert_eq!(fill(&mut out, 2, &mut cons, true, 1.0), 0);
         assert_eq!(out, [0; 4]);
-        assert_eq!(cons.slots(), 2);
+        assert_eq!(cons.slots(), 4);
         let mut out = [0u16; 2];
         fill(&mut out, 1, &mut cons, false, 1.0);
         assert!(out[0] > 32768 && out[1] > 32768, "{out:?}");
@@ -251,12 +339,13 @@ mod tests {
     #[test]
     fn fill_applies_volume_and_drain_clears() {
         let (mut prod, mut cons) = RingBuffer::<f32>::new(8);
-        push_samples(&mut prod, &[0.5, 0.5, 0.5]);
+        push_samples(&mut prod, &mono(&[0.5, 0.5, 0.5]));
         let mut out = [0f32; 1];
         fill(&mut out, 1, &mut cons, false, 0.0);
         assert_eq!(out, [0.0]);
-        push_samples(&mut prod, &[0.25]);
-        drain(&mut cons, 2);
+        push_samples(&mut prod, &mono(&[0.25]));
+        drain(&mut cons, 4);
+        assert_eq!(cons.pop(), Ok(0.25));
         assert_eq!(cons.pop(), Ok(0.25));
         assert_eq!(cons.slots(), 0);
     }

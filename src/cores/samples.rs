@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channels {
     Mono,
-    #[allow(dead_code)] // no stereo core yet
+    #[cfg_attr(not(feature = "gba"), allow(dead_code))] // only GBA is stereo
     Stereo,
 }
 
@@ -55,14 +55,6 @@ impl<'a> Samples<'a> {
     pub fn interleaved(&self) -> &'a [f32] {
         self.data
     }
-
-    /// One value per sample frame (channels averaged), clamped to `[-1, 1]`.
-    pub fn mono(&self) -> impl Iterator<Item = f32> + 'a {
-        let ch = self.format.channels.count();
-        self.data
-            .chunks_exact(ch)
-            .map(move |f| (f.iter().sum::<f32>() / ch as f32).clamp(-1.0, 1.0))
-    }
 }
 
 #[cfg(test)]
@@ -70,13 +62,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn samples_downmix_and_clamp() {
+    fn samples_need_whole_frames() {
         let fmt = AudioFormat {
             sample_rate: 48_000,
             channels: Channels::Stereo,
         };
         let s = Samples::new(&[1.0, 0.0, 2.0, 2.0], fmt).unwrap();
-        assert_eq!(s.mono().collect::<Vec<_>>(), [0.5, 1.0]);
+        assert_eq!(s.interleaved(), [1.0, 0.0, 2.0, 2.0]);
         assert!(Samples::new(&[0.0; 3], fmt).is_err());
     }
 }

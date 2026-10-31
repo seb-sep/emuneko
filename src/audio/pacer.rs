@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use super::output::Audio;
-use crate::cores::{Channels, Samples};
+use super::resample::Resampler;
+use crate::cores::Samples;
 
 /// Default target queue level for audio-driven pacing (~2 NES frames).
 pub const DEFAULT_TARGET_MS: u32 = 33;
@@ -56,8 +57,8 @@ pub struct Pacer {
     paused: bool,
     frame_dur: Duration,
     next_frame: Instant,
-    /// Downmix buffer for multi-channel cores.
-    mono: Vec<f32>,
+    /// Converts the core's rate to the device's (passthrough if equal).
+    resampler: Resampler,
 }
 
 impl Pacer {
@@ -65,6 +66,7 @@ impl Pacer {
         let target = audio
             .as_ref()
             .map_or(0, |a| ms_to_samples(target_ms, a.sample_rate));
+        let audio_rate = audio.as_ref().map_or(48_000, |a| a.sample_rate);
         Self {
             audio,
             off_label,
@@ -72,7 +74,7 @@ impl Pacer {
             paused: false,
             frame_dur: Duration::from_secs_f64(1.0 / fps),
             next_frame: Instant::now(),
-            mono: Vec::new(),
+            resampler: Resampler::new(audio_rate),
         }
     }
 
@@ -80,18 +82,11 @@ impl Pacer {
         self.audio.as_ref().map(|a| a.sample_rate)
     }
 
-    /// Queue this frame's samples (no-op without audio). They must already be
-    /// at [`Pacer::sample_rate`]; multi-channel audio is downmixed to mono.
+    /// Queue this frame's samples (no-op without audio), resampled to
+    /// [`Pacer::sample_rate`] if the core produced another rate.
     pub fn push(&mut self, samples: &Samples<'_>) {
         let Some(a) = &mut self.audio else { return };
-        debug_assert_eq!(samples.format().sample_rate, a.sample_rate);
-        if samples.format().channels == Channels::Mono {
-            a.push(samples.interleaved());
-        } else {
-            self.mono.clear();
-            self.mono.extend(samples.mono());
-            a.push(&self.mono);
-        }
+        a.push(&self.resampler.process(*samples));
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -103,6 +98,7 @@ impl Pacer {
 
     /// Drop everything queued (e.g. on reset).
     pub fn clear(&mut self) {
+        self.resampler.clear();
         if let Some(a) = &self.audio {
             a.flush();
         }
@@ -187,7 +183,7 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cores::AudioFormat;
+    use crate::cores::{AudioFormat, Channels};
 
     #[test]
     fn pacing_decisions() {
