@@ -53,7 +53,7 @@ enum TransmitMode {
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "Proof-of-concept NES emulator that renders with half-block characters in the terminal"
+    about = "emuterm: proof-of-concept NES emulator for the terminal (half-block or kitty graphics, with audio)"
 )]
 struct Args {
     /// Path to an iNES (.nes) ROM.

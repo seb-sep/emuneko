@@ -1,4 +1,4 @@
-# nes-halfblock
+# emuterm
 
 A proof-of-concept NES emulator frontend that renders directly in the terminal
 with Unicode half-block characters, or with real pixels via the

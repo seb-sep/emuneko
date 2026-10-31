@@ -6,7 +6,7 @@ Usage: pty_input_test.py ROM"""
 import os, pty, re, select, struct, sys, time, fcntl, termios
 
 ROM = sys.argv[1]
-BIN = "./target/release/nes-halfblock"
+BIN = "./target/release/emuterm"
 PAD = re.compile(r"input: ([^|]+?) \| pad: (.*?)\s*\|")
 
 class Term:
