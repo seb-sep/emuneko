@@ -270,3 +270,45 @@ impl HalfBlock {
         }
     }
 }
+
+/// What `run()` needs from a renderer, so it can drive either the half-block
+/// or the kitty graphics backend.
+pub trait Renderer {
+    /// Fit a `src_w` x `src_h` image into `cols` x `rows` cells. Cheap to call
+    /// every frame; only recomputes when something changed.
+    fn layout(&mut self, cols: usize, rows: usize, src_w: usize, src_h: usize);
+    /// Force the next frame to be fully re-sent (e.g. after a screen clear).
+    fn invalidate(&mut self);
+    /// Encode a frame into [`Renderer::out`]. `full` disables diffing/skipping.
+    fn render(&mut self, src: &Source<'_>, full: bool) -> Stats;
+    /// Bytes to write to the terminal for the last rendered frame.
+    fn out(&self) -> &[u8];
+    /// Image size in cells after the last layout.
+    fn image_cells(&self) -> (usize, usize);
+    /// Renderer-specific part of the status line.
+    fn detail(&self, last: &Stats) -> String;
+}
+
+impl Renderer for HalfBlock {
+    fn layout(&mut self, cols: usize, rows: usize, src_w: usize, src_h: usize) {
+        HalfBlock::layout(self, cols, rows, src_w, src_h)
+    }
+    fn invalidate(&mut self) {
+        HalfBlock::invalidate(self)
+    }
+    fn render(&mut self, src: &Source<'_>, full: bool) -> Stats {
+        HalfBlock::render(self, src, full)
+    }
+    fn out(&self) -> &[u8] {
+        &self.out
+    }
+    fn image_cells(&self) -> (usize, usize) {
+        HalfBlock::image_cells(self)
+    }
+    fn detail(&self, last: &Stats) -> String {
+        format!(
+            "halfblock {}/{} cells",
+            last.cells_changed, last.cells_total
+        )
+    }
+}
