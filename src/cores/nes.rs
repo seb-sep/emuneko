@@ -13,8 +13,8 @@ use tetanes_core::{
     video::VideoFilter,
 };
 
-use crate::config::{Bind, Entry};
-use crate::core::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
+use super::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
+use crate::input::config::{Bind, Entry};
 use crate::input::{PadButton, PadState};
 
 /// Every button on an NES controller. Serde names are the config names.

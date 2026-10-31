@@ -42,8 +42,8 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use flate2::{Compression, write::ZlibEncoder};
 
-use crate::core::{BYTES_PER_PIXEL, Frame};
-use crate::render::{Rendered, Renderer, Stats};
+use super::{Rendered, Renderer, Stats};
+use crate::cores::{BYTES_PER_PIXEL, Frame};
 use crate::term::{self, Replies};
 
 /// Max base64 payload bytes per escape code (protocol limit).
@@ -620,7 +620,7 @@ mod tests {
         let fb = vec![7u8; 256 * 240 * 4];
         let full = Frame::packed(&fb, 256, 240).unwrap();
         let src = full
-            .crop(crate::core::Rect {
+            .crop(crate::cores::Rect {
                 x: 0,
                 y: 8,
                 w: 256,

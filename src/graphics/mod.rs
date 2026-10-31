@@ -1,0 +1,49 @@
+//! Terminal video output. A [`Renderer`] turns RGBA [`Frame`]s into bytes for
+//! the terminal; it knows about terminal cells, never about the core that
+//! produced the frame.
+//!
+//! - [`halfblock`]: `▀` characters with truecolor SGR, works anywhere.
+//! - [`kitty`]: real pixels over the kitty graphics protocol.
+
+pub mod halfblock;
+pub mod kitty;
+
+pub use halfblock::HalfBlock;
+
+use crate::cores::Frame;
+
+/// Per-frame encoding stats, for the status line and benchmarks.
+#[derive(Default, Clone, Copy)]
+pub struct Stats {
+    /// Bytes produced for the terminal.
+    pub bytes: usize,
+    pub cells_changed: usize,
+    pub cells_total: usize,
+}
+
+/// One encoded frame: the bytes to write to the terminal, unchanged, plus
+/// stats. Borrowing the renderer means the bytes must be written (or copied)
+/// before the next frame is rendered.
+pub struct Rendered<'a> {
+    pub bytes: &'a [u8],
+    pub stats: Stats,
+}
+
+/// A terminal video backend. It only knows about RGBA frames and terminal
+/// cells, never about the core that produced the frame.
+pub trait Renderer {
+    /// Terminal area available for the image, in cells. Cheap to call every
+    /// frame; the layout is only recomputed when the area or the frame size
+    /// changes.
+    fn set_area(&mut self, cols: usize, rows: usize);
+    /// Force the next frame to be fully re-sent (e.g. after a screen clear).
+    fn invalidate(&mut self);
+    /// Encode `frame`, scaled to fit the area. `full` disables diffing/skipping.
+    /// Encoding goes to an in-memory buffer and can't fail; writing the
+    /// returned bytes to the terminal is the caller's job.
+    fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_>;
+    /// Image size in cells after the last render.
+    fn image_cells(&self) -> (usize, usize);
+    /// Renderer-specific part of the status line.
+    fn detail(&self) -> String;
+}

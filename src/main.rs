@@ -1,11 +1,7 @@
 mod audio;
-mod config;
-mod core;
+mod cores;
+mod graphics;
 mod input;
-mod keys;
-mod kitty_gfx;
-mod nes;
-mod render;
 mod term;
 
 use std::{
@@ -18,11 +14,11 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 use crate::audio::{Audio, Pacer, WavDump};
-use crate::core::{Core, Frame, VideoSpec};
+use crate::cores::{Core, Frame, VideoSpec};
+use crate::graphics::kitty::{GfxQuery, KittyGfx, Transmit};
+use crate::graphics::{HalfBlock, Renderer, Stats};
+use crate::input::keys::{Edge, KeyboardProtocol, TermEvent};
 use crate::input::{Command, InputState, PadButton, PadState};
-use crate::keys::{Edge, KeyboardProtocol, TermEvent};
-use crate::kitty_gfx::{GfxQuery, KittyGfx, Transmit};
-use crate::render::{HalfBlock, Renderer, Stats};
 
 /// Sample rate for `--dump-wav`.
 const DUMP_RATE: u32 = 48_000;
@@ -128,7 +124,7 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     // Only one core so far; this is where the ROM type would pick another.
-    let mut core = nes::TetanesCore::load(&args.rom, args.ntsc)?;
+    let mut core = cores::nes::TetanesCore::load(&args.rom, args.ntsc)?;
     match args.dump {
         Some(n) => dump(&mut core, &args, n),
         None => run(&mut core, &args),
@@ -137,7 +133,7 @@ fn main() -> Result<()> {
 
 /// The part of a frame to show, honoring `--no-crop`.
 fn shown<'a>(frame: Frame<'a>, spec: &VideoSpec, args: &Args) -> Frame<'a> {
-    core::visible(frame, spec, args.no_crop)
+    cores::visible(frame, spec, args.no_crop)
 }
 
 // --------------------------------------------------------------------------
@@ -275,7 +271,7 @@ fn write_png(path: &std::path::Path, frame: &Frame<'_>) -> Result<()> {
     let mut raw = Vec::with_capacity((w * 3 + 1) * h);
     for y in 0..h {
         raw.push(0); // filter: none
-        for px in frame.row(y).chunks_exact(core::BYTES_PER_PIXEL) {
+        for px in frame.row(y).chunks_exact(cores::BYTES_PER_PIXEL) {
             raw.extend_from_slice(&px[..3]);
         }
     }
@@ -404,7 +400,7 @@ impl Session {
                 }
             );
         }
-        let keyboard: Box<dyn KeyboardProtocol> = Box::new(keys::Kitty::default());
+        let keyboard: Box<dyn KeyboardProtocol> = Box::new(input::kitty::Kitty::default());
         term.enter_screen()?;
         term.push_kbd_flags(keyboard.flags())?;
         Ok(Self {
@@ -416,7 +412,7 @@ impl Session {
 }
 
 fn choose_graphics(
-    probe: kitty_gfx::Probe,
+    probe: graphics::kitty::Probe,
     renderer: RendererMode,
     transmit: TransmitMode,
 ) -> Option<GfxChoice> {
@@ -441,12 +437,12 @@ impl Drop for Session {
 /// Delete our kitty image (if any), unlink pending shm objects, then undo the
 /// terminal setup. Safe to call more than once (Drop + panic hook).
 fn restore_terminal() {
-    term::teardown(&kitty_gfx::shutdown());
+    term::teardown(&graphics::kitty::shutdown());
 }
 
 fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
-    let (config, path) = config::Config::load(args.config.as_deref())?;
+    let (config, path) = input::config::Config::load(args.config.as_deref())?;
     let keymap = config.keymap::<C::Button>().with_context(|| match &path {
         Some(p) => format!("in config {}", p.display()),
         None => "in built-in bindings".into(),

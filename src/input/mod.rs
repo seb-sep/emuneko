@@ -1,6 +1,6 @@
 //! Key events -> controller state and emulator commands.
 //!
-//! Each console has a rigid button enum (e.g. [`crate::nes::NesButton`])
+//! Each console has a rigid button enum (e.g. [`crate::cores::nes::NesButton`])
 //! implementing [`PadButton`]. The config deserializes straight into those
 //! enums, and is resolved into a [`Keymap<B>`]: a runtime table from each
 //! physical key to exactly one [`Action<B>`] (a [`Command`] or a button).
@@ -18,8 +18,12 @@ use std::marker::PhantomData;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::config::{Bind, Entry};
-use crate::keys::{Edge, KeyEvent, Mods, PhysKey};
+pub mod config;
+pub mod keys;
+pub mod kitty;
+
+use config::{Bind, Entry};
+use keys::{Edge, KeyEvent, Mods, PhysKey};
 
 // --------------------------------------------------------------------------
 // Pad buttons
@@ -153,7 +157,7 @@ pub enum Action<B> {
 }
 
 /// Resolved bindings: each physical key does at most one thing. Built (and
-/// validated) by [`crate::config::Config::keymap`].
+/// validated) by [`config::Config::keymap`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keymap<B>(HashMap<PhysKey, Action<B>>);
 
@@ -258,7 +262,7 @@ impl<B: PadButton> InputState<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nes::NesButton;
+    use crate::cores::nes::NesButton;
 
     fn state() -> InputState<NesButton> {
         let mut km = Keymap::default();

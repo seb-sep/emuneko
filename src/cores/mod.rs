@@ -1,0 +1,71 @@
+//! The boundary between an emulator core and the frontend.
+//!
+//! A [`Core`] takes one controller snapshot per frame and hands back a video
+//! [`Frame`] plus that frame's audio [`Samples`]. Renderers, audio output and
+//! input only see these types, never the emulator behind them, so any core
+//! that can produce RGBA8 pixels and f32 PCM can be plugged in.
+
+use anyhow::Result;
+
+use crate::input::{PadButton, PadState};
+
+pub mod frame;
+pub mod nes;
+pub mod samples;
+
+pub use frame::{BYTES_PER_PIXEL, Frame, Rect};
+pub use samples::{AudioFormat, Channels, Samples};
+
+// --------------------------------------------------------------------------
+// The core trait
+// --------------------------------------------------------------------------
+
+/// What a core's video looks like, known before the first frame. The frame
+/// size itself isn't here: a core may change resolution mid-game, so
+/// consumers take it from each [`Frame`].
+#[derive(Clone, Copy, Debug)]
+pub struct VideoSpec {
+    /// The part of the frame normally shown (e.g. without NES overscan).
+    pub visible: Rect,
+    /// Frames per second.
+    pub frame_rate: f64,
+}
+
+/// Everything one call to [`Core::step`] produces.
+pub struct FrameOutput<'a> {
+    pub video: Frame<'a>,
+    /// `None` when audio is off (see [`Core::set_audio`]).
+    pub audio: Option<Samples<'a>>,
+}
+
+/// An emulator, as the frontend sees it.
+pub trait Core {
+    /// The console's controller buttons (see [`PadButton`]).
+    type Button: PadButton;
+
+    fn video(&self) -> VideoSpec;
+
+    /// Ask for audio at `rate` Hz, or `None` to skip audio entirely (muted,
+    /// headless). A core that can't resample reports its own rate in the
+    /// returned [`Samples::format`].
+    fn set_audio(&mut self, rate: Option<u32>);
+
+    /// Emulate one frame with `pad` held for its duration.
+    fn step(&mut self, pad: PadState<Self::Button>) -> Result<FrameOutput<'_>>;
+
+    /// The most recent frame again, without emulating (redraw while paused or
+    /// after a resize).
+    fn frame(&mut self) -> Frame<'_>;
+
+    /// Soft reset (the console's reset button).
+    fn reset(&mut self);
+}
+
+/// The part of `frame` to show: `spec.visible` unless `full`, falling back to
+/// the whole frame if the core changed resolution and the rect no longer fits.
+pub fn visible<'a>(frame: Frame<'a>, spec: &VideoSpec, full: bool) -> Frame<'a> {
+    if full {
+        return frame;
+    }
+    frame.crop(spec.visible).unwrap_or(frame)
+}

@@ -34,9 +34,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, de};
 use toml::Spanned;
 
-use crate::input::{Action, Command, Keymap, PadButton};
-use crate::keys::PhysKey;
-use crate::nes::NesButton;
+use super::keys::PhysKey;
+use super::{Action, Command, Keymap, PadButton};
+use crate::cores::nes::NesButton;
 
 /// A parsed config file. Names are already typed; key conflicts are
 /// checked by [`Config::keymap`].
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn example_file_is_defaults() {
-        let text = include_str!("../config.example.toml");
+        let text = include_str!("../../config.example.toml");
         assert_eq!(keymap(text).unwrap(), keymap("").unwrap());
     }
 

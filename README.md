@@ -12,10 +12,42 @@ this crate is only the terminal frontend (video + input + audio output + frame p
 
 <sub>Nova the Squirrel (GPL-3.0 homebrew) at 1:1 — 256×112 cells, rendered from a `--dump` of the actual ANSI output.</sub>
 
+## Layout
+
+Each layer has its own folder. `graphics/` and `audio/` see only the data types
+in `cores/` (`Frame`, `Samples`) and never each other. `cores/` and `input/`
+share the `PadButton`/`PadState` types, and `input/config.rs` names the NES
+buttons for the `[nes]` bindings table.
+
+```
+src/
+├── main.rs            CLI, run loop and --dump, generic over any Core
+├── term.rs            raw mode, alternate screen, window size, startup probe
+├── cores/
+│   ├── mod.rs         Core trait, VideoSpec, FrameOutput
+│   ├── frame.rs       Frame (strided RGBA8 view), Rect
+│   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
+│   └── nes.rs         TetanesCore and NesButton
+├── graphics/
+│   ├── mod.rs         Renderer trait, Rendered, Stats
+│   ├── halfblock.rs   ▀ truecolor renderer
+│   └── kitty.rs       kitty graphics protocol renderer
+├── audio/
+│   ├── mod.rs
+│   ├── output.rs      cpal output stream and sample ring
+│   ├── pacer.rs       audio-clock / timer frame pacing
+│   └── wav.rs         --dump-wav writer
+└── input/
+    ├── mod.rs         Command, Keymap, PadState, per-frame sampling
+    ├── keys.rs        PhysKey, Mods, KeyEvent, KeyboardProtocol trait
+    ├── kitty.rs       kitty keyboard protocol decoder
+    └── config.rs      ~/.emuneko/config.toml
+```
+
 ## Cores
 
 The frontend talks to the emulator only through the `Core` trait in
-`src/core.rs`; `src/nes.rs` (`TetanesCore`) is the only code that knows about
+`src/cores/mod.rs`; `src/cores/nes.rs` (`TetanesCore`) is the only code that knows about
 tetanes. Each frame, `Core::step` takes a `PadState` of the core's button enum
 and returns a `FrameOutput`:
 
@@ -28,7 +60,7 @@ and returns a `FrameOutput`:
 `Core::video()` gives the frame rate (for pacing) and the visible area (the NES
 overscan crop, ignored with `--no-crop`). A core with another native pixel
 format converts to RGBA8 in its adapter. Renderers (`Renderer` in
-`src/render.rs`) take a `Frame` and a terminal area and return the bytes to
+`src/graphics/mod.rs`) take a `Frame` and a terminal area and return the bytes to
 write, so any core works with half-block and kitty graphics output.
 
 ## How it works
@@ -55,7 +87,7 @@ others.
 
 There is no TUI library: `src/term.rs` handles raw mode, the alternate screen,
 window size and a single startup probe (graphics queries, `CSI ? u`, then a
-DA1 sentinel), and `src/keys.rs` decodes kitty key events into emuneko's own
+DA1 sentinel), and `src/input/kitty.rs` decodes kitty key events into emuneko's own
 types.
 
 - **Flags** 1 | 2 | 4 | 8 (`CSI > 15 u`): disambiguate, report
@@ -66,7 +98,7 @@ types.
   a US layout) when the terminal sends one, so WASD and Z/X keep their shape on
   AZERTY, Dvorak, etc. Without it, the key code is used.
 - **Edges only**: the decoder emits key down/up; key repeat is dropped.
-- **Per-frame sampling** (`src/input.rs`): a button counts as pressed for a
+- **Per-frame sampling** (`src/input/mod.rs`): a button counts as pressed for a
   frame if its key is held, or was pressed since the previous frame, so a tap
   shorter than one frame still reaches the game.
 
@@ -110,7 +142,7 @@ character (`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`,
 command or button replaces its defaults, and keys you assign are removed from
 the defaults you didn't touch.
 
-Each console has a fixed button enum (`NesButton` in `src/nes.rs`), and its
+Each console has a fixed button enum (`NesButton` in `src/cores/nes.rs`), and its
 `[bind.<console>]` section deserializes straight into it, as `[commands]`
 does into `Command`. An unknown console, button or command is a serde error
 with its line number. The file is then resolved into a key → action table,
@@ -149,7 +181,7 @@ failed to open; the reason is printed before the game starts), or `audio lost`
 
 ## Audio
 
-`src/audio.rs`. tetanes mixes mono f32 samples per emulated frame at whatever
+`src/audio/`. tetanes mixes mono f32 samples per emulated frame at whatever
 rate it's told; we open the default output device with its default config
 (rate, channel count, sample format), call `deck.set_sample_rate` with that
 rate, and push each frame's samples into a lock-free SPSC ring buffer
@@ -185,7 +217,7 @@ display is irrelevant).
 
 <sub>Nova the Squirrel in a real kitty 0.42 window (`--renderer kitty`, shm, 4× pre-upscale).</sub>
 
-`src/kitty_gfx.rs`. With `--renderer auto`, startup sends the graphics query
+`src/graphics/kitty.rs`. With `--renderer auto`, startup sends the graphics query
 action (`a=q`, once with `t=d` and once with `t=s` pointing at a 1×1 shm
 object) plus `CSI 16 t` (only if `TIOCGWINSZ` has no pixel size), followed by a
 DA1 `CSI c` sentinel, in the same probe as the kitty keyboard query. Replies

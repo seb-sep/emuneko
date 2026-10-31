@@ -4,7 +4,7 @@
 //!
 //! emuneko is the only reader of the tty. The probe reads its own replies
 //! byte by byte up to the DA1 sentinel, and after that every byte goes to the
-//! keyboard decoder (see [`crate::keys`]).
+//! keyboard decoder (see [`crate::input::keys`]).
 
 use std::{
     io::{self, Write},
