@@ -1,10 +1,10 @@
 # nes-halfblock
 
 A proof-of-concept NES emulator frontend that renders directly in the terminal
-with Unicode half-block characters. No audio.
+with Unicode half-block characters, with audio via `cpal`.
 
 Emulation is done by [`tetanes-core`](https://crates.io/crates/tetanes-core);
-this crate is only the terminal frontend (video + input + frame pacing).
+this crate is only the terminal frontend (video + input + audio output + frame pacing).
 
 ![gameplay at 1:1](docs/gameplay-1x.png)
 
@@ -72,15 +72,64 @@ Options:
 - `--no-crop` — show all 240 lines instead of cropping 8 lines of overscan top/bottom.
 - `--ntsc` — use tetanes' NTSC composite filter (CRT look, but pixels change every frame so diffing stops helping).
 - `--no-diff` — redraw every cell every frame (for bandwidth comparison).
+- `--mute` — no audio; frames are paced by a 60.0988 fps timer instead.
+- `--volume V` — output volume 0.0–1.0 (default 1). `--volume 0` keeps the
+  stream and audio-driven pacing but plays silence (handy for automated runs).
+- `--audio-buffer-ms MS` — audio pacing target, 20–250 (default 33, ~2 frames).
+  Lower is less latency, higher tolerates terminal stalls better.
+
+The status line shows `audio 48k q=45ms` (device rate and audio queued after
+the latest frame, i.e. target plus up to one frame), plus ` xrun=N` if the
+device ever ran dry. Otherwise it says `muted`, `no audio` (no device / stream
+failed to open; the reason is printed before the game starts), or `audio lost`
+(the stream stopped mid-game; pacing falls back to the timer).
+
+## Audio
+
+`src/audio.rs`. tetanes mixes mono f32 samples per emulated frame at whatever
+rate it's told; we open the default output device with its default config
+(rate, channel count, sample format), call `deck.set_sample_rate` with that
+rate, and push each frame's samples into a lock-free SPSC ring buffer
+(`rtrb`, 500 ms capacity). The cpal callback pops one sample per output frame,
+copies it to every channel, converts to the device's sample format, and plays
+silence on underrun. `P` makes the callback play silence without consuming the
+queue; `R` discards what was queued before the reset. After start-up and after
+a reset the callback waits until a full device buffer is queued before playing,
+so it never plays a fragment and immediately underruns.
+
+Pacing is audio-driven: the main loop emulates a frame only once the queue
+holds less than the target (33 ms), then sleeps 0.5–2 ms at a time until it does
+again. Drawing is skipped (emulation isn't) when the queue is still below
+target right after pushing a frame, meaning we're more than a frame behind —
+the same rule as the timer path. If the queue stops draining for 250 ms, or
+the stream reports an error, it gives up on audio and falls back to the timer.
+
+Why not keep the timer and just queue audio? An NTSC NES runs at
+1.789773 MHz / 29780.5 cycles = 60.0988 fps, so tetanes produces
+48000 / 60.0988 ≈ 798.7 samples per frame — exactly 48000 per emulated second,
+as measured by the CPU's clock. The DAC consumes 48000 per second as measured
+by the sound card's crystal. The two clocks differ by tens of ppm and
+`sleep` adds jitter, so with timer pacing the queue slowly fills (latency
+creeps up until it overflows) or drains (periodic crackles). Letting the
+consumer of the queue drive emulation removes the second clock: the queue
+can't drift by construction. Video has no such constraint here — the terminal
+has no vsync, so frames just go out when emulated (e.g. 60.0988 vs a 60 Hz
+display is irrelevant).
 
 ### Tests
 
 ```sh
-cargo test                                      # input backend unit tests
+cargo test                                      # input backend + audio/pacing unit tests
 python3 tools/pty_input_test.py path/to/game.nes  # end-to-end, in a pseudo-terminal
+python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset
 ```
 
-The pty test plays the terminal: it answers (or ignores) the kitty query, sends
+`pty_audio_test.py` runs with `--volume 0` by default (real stream, no
+sound), samples the status line for 10 s, and checks emu fps ≈ 60, the queue
+stays in band without drifting, pause freezes the queue, and reset doesn't
+underrun.
+
+The input pty test plays the terminal: it answers (or ignores) the kitty query, sends
 kitty / legacy key sequences, and checks the `pad:` field on the status line.
 
 ### Headless dump / benchmark
@@ -91,7 +140,13 @@ cargo run --release -- game.nes --dump 1700 --dump-size 256x112 \
   --hold start:200-205 --hold right:1450-1700 > frame.ans
 cat frame.ans                                  # view it in a terminal
 python3 tools/ans2png.py frame.ans frame.png 4 8   # or render to PNG
+
+# Also write the run's audio (48 kHz mono 16-bit); prints duration/peak/RMS
+cargo run --release -- game.nes --dump 2400 --hold start:200-205 \
+  --hold start:400-405 --hold start:600-605 --dump-wav run.wav > /dev/null
 ```
+
+`--dump` is silent (audio mixing disabled) unless `--dump-wav` is given.
 
 ## Numbers (Apple Silicon, Nova the Squirrel)
 

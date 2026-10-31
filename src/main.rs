@@ -1,3 +1,4 @@
+mod audio;
 mod input;
 mod render;
 
@@ -17,6 +18,7 @@ use crossterm::{
 };
 use tetanes_core::{prelude::*, video::VideoFilter};
 
+use crate::audio::{Audio, Pacer, WavDump};
 use crate::input::{Button, InputBackend, KittyInput, LegacyInput, LegacyTiming};
 use crate::render::{HalfBlock, Source, Stats};
 
@@ -86,6 +88,23 @@ struct Args {
     /// e.g. `start:90-95`. Can be repeated.
     #[arg(long = "hold", value_name = "BUTTON:FROM-TO")]
     holds: Vec<String>,
+
+    /// Disable audio (and audio-driven pacing; frames are paced by a timer).
+    #[arg(long)]
+    mute: bool,
+
+    /// Output volume, 0.0-1.0. 0 keeps audio-driven pacing but plays silence.
+    #[arg(long, default_value_t = 1.0, value_name = "V")]
+    volume: f32,
+
+    /// Audio pacing target: emulate a frame whenever less than this much audio is queued.
+    #[arg(long, default_value_t = audio::DEFAULT_TARGET_MS, value_name = "MS",
+          value_parser = clap::value_parser!(u32).range(20..=250))]
+    audio_buffer_ms: u32,
+
+    /// Headless: also write the --dump run's audio to a 16-bit mono WAV at 48 kHz.
+    #[arg(long, value_name = "PATH", requires = "dump")]
+    dump_wav: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -97,8 +116,17 @@ fn main() -> Result<()> {
     } else {
         VideoFilter::Pixellate
     };
+    // Interactive: audio unless --mute. Headless: only when a WAV is wanted.
+    let silent = match args.dump {
+        Some(_) => args.dump_wav.is_none(),
+        None => args.mute,
+    };
     let cfg = cfg
-        .with_headless_mode(HeadlessMode::NO_AUDIO)
+        .with_headless_mode(if silent {
+            HeadlessMode::NO_AUDIO
+        } else {
+            HeadlessMode::empty()
+        })
         .with_sram_dir(None);
     let mut deck = ControlDeck::with_config(cfg);
     deck.load_rom_path(&args.rom)
@@ -158,6 +186,10 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
     let mut emu_time = Duration::ZERO;
     let mut render_time = Duration::ZERO;
     let mut last = Stats::default();
+    let mut wav = args
+        .dump_wav
+        .as_ref()
+        .map(|_| WavDump::new(tetanes_core::apu::Apu::DEFAULT_SAMPLE_RATE as u32));
     for f in 0..frames {
         apply_buttons(deck, |b| {
             holds
@@ -167,6 +199,9 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         let t = Instant::now();
         let _ = deck.clock_frame()?;
         emu_time += t.elapsed();
+        if let Some(w) = &mut wav {
+            w.push(deck.audio_samples());
+        }
         let fb = deck.frame_buffer();
         let src = Source {
             rgba: fb,
@@ -219,6 +254,9 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         emu_time.as_secs_f64() * 1e3 / n,
         render_time.as_secs_f64() * 1e3 / n,
     );
+    if let (Some(w), Some(path)) = (&wav, &args.dump_wav) {
+        eprintln!("{}", w.write(path)?);
+    }
     Ok(())
 }
 
@@ -352,6 +390,23 @@ fn restore_terminal(kitty: bool) {
 }
 
 fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
+    // Open audio before entering the alternate screen so errors stay visible.
+    let mut pacer = if args.mute {
+        Pacer::new(None, "muted", NES_FPS, args.audio_buffer_ms)
+    } else {
+        match Audio::open(args.volume.clamp(0.0, 1.0)) {
+            Ok(a) => Pacer::new(Some(a), "", NES_FPS, args.audio_buffer_ms),
+            Err(e) => {
+                eprintln!("audio disabled: {e:#}");
+                Pacer::new(None, "no audio", NES_FPS, args.audio_buffer_ms)
+            }
+        }
+    };
+    match pacer.sample_rate() {
+        Some(rate) => deck.set_sample_rate(rate as f32),
+        None => deck.set_headless_mode(HeadlessMode::NO_AUDIO),
+    }
+
     let guard = TermGuard::enter(args.input)?;
     let kitty = guard.kitty;
     let default_hook = std::panic::take_hook();
@@ -373,8 +428,6 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
     let input_label = input.label();
     let mut stdout = io::stdout().lock();
 
-    let frame_dur = Duration::from_secs_f64(1.0 / NES_FPS);
-    let mut next_frame = Instant::now();
     let mut need_clear = true;
     let mut paused = false;
     let mut show_stats = true;
@@ -401,8 +454,14 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                         match k.code {
                             KeyCode::Esc | KeyCode::Char('q') => break 'main,
                             _ if ctrl_c => break 'main,
-                            KeyCode::Char('p') => paused = !paused,
-                            KeyCode::Char('r') => deck.reset(ResetKind::Soft),
+                            KeyCode::Char('p') => {
+                                paused = !paused;
+                                pacer.set_paused(paused);
+                            }
+                            KeyCode::Char('r') => {
+                                deck.reset(ResetKind::Soft);
+                                pacer.clear();
+                            }
                             KeyCode::Tab => {
                                 show_stats = !show_stats;
                                 need_clear = true;
@@ -443,12 +502,12 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             let held = input.held(now);
             apply_buttons(deck, |b| held.contains(b));
             let _ = deck.clock_frame()?;
+            pacer.push(deck.audio_samples());
             win_frames += 1;
         }
 
         // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
-        next_frame += frame_dur;
-        let behind = Instant::now() > next_frame + frame_dur;
+        let behind = pacer.behind();
         if !behind {
             let fb = deck.frame_buffer();
             let src = Source {
@@ -467,8 +526,9 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             if show_stats {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
-                    " input: {input_label} | pad: {:<10} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {}/{} cells | render {render_ms:.2} ms | {iw}x{ih}{}",
+                    " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {}/{} cells | render {render_ms:.2} ms | {iw}x{ih}{}",
                     input.held(Instant::now()).display(),
+                    pacer.label(),
                     last.bytes,
                     last.cells_changed,
                     last.cells_total,
@@ -502,13 +562,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         }
 
         // ---- pace ----
-        let now = Instant::now();
-        if next_frame > now {
-            std::thread::sleep(next_frame - now);
-        } else if now - next_frame > frame_dur * 10 {
-            // Way behind (e.g. terminal stalled); resync instead of fast-forwarding.
-            next_frame = now;
-        }
+        pacer.wait();
     }
 
     drop(stdout);
