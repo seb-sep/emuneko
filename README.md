@@ -356,7 +356,8 @@ re-applies the chosen type.
 
 `tests/roms/saves/` has homebrew test ROMs for each save type (see its
 README, and [docs/gba-test-roms.md](docs/gba-test-roms.md) for writing new
-ones); `cargo test` runs them headless through the core, covering new
+ones; coding agents get the same as the repo skill
+`.agents/skills/emuneko-gba-test-roms`, symlinked into `.claude/skills/`); `cargo test` runs them headless through the core, covering new
 saves, reloads, growth, a crash right after a save, write failures, save
 states and the RTC block.
 
