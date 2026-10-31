@@ -69,8 +69,8 @@ status line) never reach the pad. The status line shows the held buttons.
 
 ### Key bindings
 
-Bindings are read from `~/.config/emuneko/config.toml` (or
-`$XDG_CONFIG_HOME/emuneko/config.toml`, or `--config PATH`) if it exists.
+Bindings are read from `~/.emuneko/config.toml` (or `--config PATH`). With
+no file, every console uses its built-in defaults.
 [`config.example.toml`](config.example.toml) lists every option with its
 default:
 

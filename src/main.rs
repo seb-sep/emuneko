@@ -122,8 +122,7 @@ struct Args {
     dump_png: Option<PathBuf>,
 
     /// Key bindings file (TOML; see config.example.toml). Default:
-    /// $XDG_CONFIG_HOME/emuneko/config.toml or ~/.config/emuneko/config.toml,
-    /// if it exists.
+    /// ~/.emuneko/config.toml if it exists, else built-in bindings.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 }

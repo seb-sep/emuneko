@@ -1,4 +1,4 @@
-# emuneko key bindings. Copy to ~/.config/emuneko/config.toml (or pass
+# emuneko key bindings. Copy to ~/.emuneko/config.toml (or pass
 # --config PATH) and edit. Every entry is optional; this file lists the
 # built-in defaults.
 #

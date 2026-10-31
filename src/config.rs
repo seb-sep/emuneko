@@ -1,5 +1,6 @@
 //! User config (TOML): key bindings for emulator commands and each console's
-//! pad.
+//! pad. Read from `~/.emuneko/config.toml` (or `--config PATH`); with no
+//! file, every console uses its built-in defaults.
 //!
 //! ```toml
 //! [commands]
@@ -81,13 +82,10 @@ struct Keys(Vec<PhysKey>);
 // Loading
 // --------------------------------------------------------------------------
 
-/// `$XDG_CONFIG_HOME/emuneko/config.toml`, else `~/.config/emuneko/config.toml`.
+/// `~/.emuneko/config.toml`.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("emuneko").join("config.toml"))
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".emuneko").join("config.toml"))
 }
 
 impl Config {

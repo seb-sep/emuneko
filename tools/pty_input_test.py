@@ -6,8 +6,8 @@ Usage: pty_input_test.py ROM"""
 import os, pty, re, select, struct, sys, tempfile, time, fcntl, termios
 
 ROM = sys.argv[1]
-# Ignore any real ~/.config/emuneko/config.toml.
-CFG_DIR = tempfile.mkdtemp(); os.environ["XDG_CONFIG_HOME"] = CFG_DIR
+# Ignore any real ~/.emuneko/config.toml.
+CFG_DIR = tempfile.mkdtemp(); os.environ["HOME"] = CFG_DIR
 BIN = "./target/release/emuneko"
 PAD = re.compile(r"input: ([^|]+?) \| pad: (.*?)\s*\|")
 
@@ -92,12 +92,12 @@ t.send(b"\x1b[119;1:3u\x1b[113u"); t.pump(0.3); check("q no longer quits", os.wa
 t.send(b"\x1b[113;1:3u\x1b[111u"); check("o quits", t.finish(), 0)
 
 print("== config default path ==")
-os.makedirs(os.path.join(CFG_DIR, "emuneko"))
-open(os.path.join(CFG_DIR, "emuneko", "config.toml"), "w").write('[bind.nes]\nb = "n"\n')
+os.makedirs(os.path.join(CFG_DIR, ".emuneko"))
+open(os.path.join(CFG_DIR, ".emuneko", "config.toml"), "w").write('[bind.nes]\nb = "n"\n')
 t = Term([]); t.pump(1.0)
-t.send(b"\x1b[110u"); check("n -> B via $XDG_CONFIG_HOME/emuneko/config.toml", t.pad(), "B")
+t.send(b"\x1b[110u"); check("n -> B via ~/.emuneko/config.toml", t.pad(), "B")
 t.send(b"\x1b[110;1:3u\x1b[113u"); check("exit code", t.finish(), 0)
-os.remove(os.path.join(CFG_DIR, "emuneko", "config.toml"))
+os.remove(os.path.join(CFG_DIR, ".emuneko", "config.toml"))
 
 print("== bad config fails before touching the screen ==")
 open(cfg, "w").write('[bind.nes]\njump = "x"\n')
