@@ -91,13 +91,13 @@ character (`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`,
 command or button replaces its defaults, and keys you assign are removed from
 the defaults you didn't touch.
 
-Internally the file is resolved against an input spec: the frontend's
-commands plus the running core's pad (its buttons, labels and default keys;
-`src/nes.rs` for the NES). After loading, every key must be bound at most once
-across `[commands]` and the pad. A key bound twice, an unknown console,
-button or command, or a bad key name is an error with its line number.
-Sections for consoles other than the running one are checked too. Ctrl-C
-always quits.
+Each console has a fixed button enum (`NesButton` in `src/nes.rs`), and its
+`[bind.<console>]` section deserializes straight into it, as `[commands]`
+does into `Command`. An unknown console, button or command is a serde error
+with its line number. The file is then resolved into a key → action table,
+and every key must be bound at most once across `[commands]` and the pad; a
+duplicate is an error naming both lines. Every console's section is checked,
+not just the running one's. Ctrl-C always quits.
 
 ## Usage
 

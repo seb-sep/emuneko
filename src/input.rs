@@ -1,10 +1,9 @@
 //! Key events -> controller state and emulator commands.
 //!
-//! What can be bound is described by an [`InputSpec`]: the frontend's own
-//! [`Command`]s plus the running core's [`PadSpec`] (its buttons, labels and
-//! default keys). The config file is resolved against it into a [`Keymap`]
-//! (see [`crate::config`]), which maps each physical key to exactly one
-//! [`Action`].
+//! Each console has a rigid button enum (e.g. [`crate::nes::NesButton`])
+//! implementing [`PadButton`]. The config deserializes straight into those
+//! enums, and is resolved into a [`Keymap<B>`]: a runtime table from each
+//! physical key to exactly one [`Action<B>`] (a [`Command`] or a button).
 //!
 //! [`InputState`] tracks *physical keys* rather than buttons, so holding
 //! `Right` and `D` and releasing one keeps the D-pad held. It's sampled once
@@ -12,120 +11,86 @@
 //! counts as held for one frame, so quick taps are never lost.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::marker::PhantomData;
 
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::config::{Bind, Entry};
 use crate::keys::{Edge, KeyEvent, Mods, PhysKey};
 
 // --------------------------------------------------------------------------
-// Specs
+// Pad buttons
 // --------------------------------------------------------------------------
 
-/// Everything bindable in a session: global commands plus one pad.
-#[derive(Clone, Debug)]
-pub struct InputSpec {
-    pub commands: Vec<CommandSpec>,
-    pub pad: PadSpec,
-}
+/// One console's buttons. Implemented by a fieldless enum whose serde names
+/// are its config names (`#[serde(rename_all = "lowercase")]`).
+pub trait PadButton:
+    Copy + Eq + Ord + Hash + Debug + DeserializeOwned + Send + Sync + 'static
+{
+    /// Config section: `[bind.<ID>]`.
+    const ID: &'static str;
+    /// Every button, in display order (at most 32).
+    const ALL: &'static [Self];
 
-impl InputSpec {
-    /// The built-in commands with `pad`.
-    pub fn new(pad: PadSpec) -> Self {
-        InputSpec {
-            commands: Command::defaults(),
-            pad,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct CommandSpec {
-    pub command: Command,
-    pub default_keys: Vec<PhysKey>,
-}
-
-/// A core's controller: its buttons, in the core's order. Owned data so a
-/// core can build it at runtime (e.g. from libretro input descriptors).
-#[derive(Clone, Debug)]
-pub struct PadSpec {
-    /// Config section name: `[bind.<id>]`.
-    pub id: String,
-    pub buttons: Vec<ButtonSpec>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ButtonSpec {
-    /// Name in the config file and `--hold`.
-    pub id: String,
+    /// Name in the config file and `--hold`; must match the serde name.
+    fn name(self) -> &'static str;
     /// Short label for the status line.
-    pub label: String,
-    pub default_keys: Vec<PhysKey>,
+    fn label(self) -> &'static str;
+    /// Built-in key names.
+    fn default_keys(self) -> &'static [&'static str];
+    /// This console's `[bind.<ID>]` entries.
+    fn section(bind: &Bind) -> &[Entry<Self>];
+
+    fn from_name(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        Self::ALL.iter().copied().find(|b| b.name() == name)
+    }
+
+    fn names() -> String {
+        let v: Vec<&str> = Self::ALL.iter().map(|b| b.name()).collect();
+        v.join(", ")
+    }
+
+    fn bit(self) -> u32 {
+        let i = Self::ALL.iter().position(|b| *b == self).unwrap();
+        1 << i
+    }
 }
 
-impl PadSpec {
-    /// Build from a static table of `(id, label, default key names)`.
-    /// Panics on a bad default key name (a bug in the table).
-    pub fn from_table(id: &str, table: &[(&str, &str, &[&str])]) -> Self {
-        assert!(table.len() <= PadState::MAX_BUTTONS, "too many buttons");
-        PadSpec {
-            id: id.into(),
-            buttons: table
-                .iter()
-                .map(|(id, label, keys)| ButtonSpec {
-                    id: (*id).into(),
-                    label: (*label).into(),
-                    default_keys: parse_defaults(keys),
-                })
-                .collect(),
+/// Held buttons of one console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PadState<B> {
+    bits: u32,
+    _b: PhantomData<B>,
+}
+
+impl<B> Default for PadState<B> {
+    fn default() -> Self {
+        PadState {
+            bits: 0,
+            _b: PhantomData,
         }
     }
-
-    pub fn button(&self, id: &str) -> Option<ButtonId> {
-        let id = id.to_ascii_lowercase();
-        self.buttons
-            .iter()
-            .position(|b| b.id == id)
-            .map(|i| ButtonId(i as u8))
-    }
-
-    pub fn button_ids(&self) -> String {
-        self.buttons
-            .iter()
-            .map(|b| b.id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
 }
 
-fn parse_defaults(names: &[&str]) -> Vec<PhysKey> {
-    names
-        .iter()
-        .flat_map(|n| PhysKey::parse_name(n).expect("default key names parse"))
-        .collect()
-}
-
-/// Index into [`PadSpec::buttons`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct ButtonId(pub u8);
-
-/// Held buttons; bit `i` is `PadSpec::buttons[i]`.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct PadState(u32);
-
-impl PadState {
-    pub const MAX_BUTTONS: usize = 32;
-
-    pub fn insert(&mut self, b: ButtonId) {
-        self.0 |= 1 << b.0;
+impl<B: PadButton> PadState<B> {
+    pub fn insert(&mut self, b: B) {
+        self.bits |= b.bit();
     }
 
-    pub fn contains(self, b: ButtonId) -> bool {
-        self.0 & (1 << b.0) != 0
+    pub fn contains(self, b: B) -> bool {
+        self.bits & b.bit() != 0
     }
 
     /// Compact display like `← ↑ A B` for the status line.
-    pub fn display(self, spec: &PadSpec) -> String {
-        let s: Vec<&str> = (0..spec.buttons.len())
-            .filter(|&i| self.contains(ButtonId(i as u8)))
-            .map(|i| spec.buttons[i].label.as_str())
+    pub fn display(self) -> String {
+        let s: Vec<&str> = B::ALL
+            .iter()
+            .filter(|b| self.contains(**b))
+            .map(|b| b.label())
             .collect();
         if s.is_empty() {
             "-".into()
@@ -139,16 +104,25 @@ impl PadState {
 // Emulator commands
 // --------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Command {
     Quit,
     Pause,
     Reset,
+    #[serde(rename = "stats")]
     ToggleStats,
 }
 
 impl Command {
-    /// Name in the config file.
+    pub const ALL: [Command; 4] = [
+        Command::Quit,
+        Command::Pause,
+        Command::Reset,
+        Command::ToggleStats,
+    ];
+
+    /// Name in the config file; must match the serde name.
     pub fn name(self) -> &'static str {
         match self {
             Command::Quit => "quit",
@@ -158,19 +132,13 @@ impl Command {
         }
     }
 
-    fn defaults() -> Vec<CommandSpec> {
-        [
-            (Command::Quit, &["escape", "q"][..]),
-            (Command::Pause, &["p"]),
-            (Command::Reset, &["r"]),
-            (Command::ToggleStats, &["tab"]),
-        ]
-        .into_iter()
-        .map(|(command, keys)| CommandSpec {
-            command,
-            default_keys: parse_defaults(keys),
-        })
-        .collect()
+    pub fn default_keys(self) -> &'static [&'static str] {
+        match self {
+            Command::Quit => &["escape", "q"],
+            Command::Pause => &["p"],
+            Command::Reset => &["r"],
+            Command::ToggleStats => &["tab"],
+        }
     }
 }
 
@@ -179,27 +147,33 @@ impl Command {
 // --------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Action {
+pub enum Action<B> {
     Command(Command),
-    Button(ButtonId),
+    Button(B),
 }
 
 /// Resolved bindings: each physical key does at most one thing. Built (and
 /// validated) by [`crate::config::Config::keymap`].
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Keymap(HashMap<PhysKey, Action>);
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keymap<B>(HashMap<PhysKey, Action<B>>);
 
-impl Keymap {
+impl<B> Default for Keymap<B> {
+    fn default() -> Self {
+        Keymap(HashMap::new())
+    }
+}
+
+impl<B: PadButton> Keymap<B> {
     /// Bind `key`, returning the action it already had, if any.
-    pub(crate) fn bind(&mut self, key: PhysKey, action: Action) -> Option<Action> {
+    pub(crate) fn bind(&mut self, key: PhysKey, action: Action<B>) -> Option<Action<B>> {
         self.0.insert(key, action)
     }
 
-    pub fn get(&self, key: PhysKey) -> Option<Action> {
+    pub fn get(&self, key: PhysKey) -> Option<Action<B>> {
         self.0.get(&key).copied()
     }
 
-    fn button(&self, key: PhysKey) -> Option<ButtonId> {
+    pub fn button(&self, key: PhysKey) -> Option<B> {
         match self.get(key) {
             Some(Action::Button(b)) => Some(b),
             _ => None,
@@ -223,15 +197,15 @@ impl Keymap {
 // Per-frame key state
 // --------------------------------------------------------------------------
 
-pub struct InputState {
-    keymap: Keymap,
+pub struct InputState<B> {
+    keymap: Keymap<B>,
     held: HashSet<PhysKey>,
     /// Pressed since the last [`sample`](Self::sample), even if released again.
     tapped: HashSet<PhysKey>,
 }
 
-impl InputState {
-    pub fn new(keymap: Keymap) -> Self {
+impl<B: PadButton> InputState<B> {
+    pub fn new(keymap: Keymap<B>) -> Self {
         InputState {
             keymap,
             held: HashSet::new(),
@@ -265,7 +239,7 @@ impl InputState {
     }
 
     /// Pad state for the next emulated frame.
-    pub fn sample(&mut self) -> PadState {
+    pub fn sample(&mut self) -> PadState<B> {
         let mut pad = PadState::default();
         for k in self.held.iter().chain(&self.tapped) {
             if let Some(b) = self.keymap.button(*k) {
@@ -284,26 +258,14 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nes::NesButton;
 
-    fn spec() -> PadSpec {
-        PadSpec::from_table(
-            "test",
-            &[
-                ("right", "→", &["right", "d"]),
-                ("a", "A", &["x"]),
-                ("b", "B", &["z"]),
-            ],
-        )
-    }
-
-    fn state() -> InputState {
-        let s = spec();
+    fn state() -> InputState<NesButton> {
         let mut km = Keymap::default();
-        for (i, b) in s.buttons.iter().enumerate() {
-            for k in &b.default_keys {
-                km.bind(*k, Action::Button(ButtonId(i as u8)));
-            }
-        }
+        km.bind(PhysKey::Right, Action::Button(NesButton::Right));
+        km.bind(PhysKey::Us('d'), Action::Button(NesButton::Right));
+        km.bind(PhysKey::Us('x'), Action::Button(NesButton::A));
+        km.bind(PhysKey::Us('z'), Action::Button(NesButton::B));
         km.bind(PhysKey::Us('q'), Action::Command(Command::Quit));
         InputState::new(km)
     }
@@ -316,8 +278,8 @@ mod tests {
         }
     }
 
-    fn shown(s: &mut InputState) -> String {
-        s.sample().display(&spec())
+    fn shown(s: &mut InputState<NesButton>) -> String {
+        s.sample().display()
     }
 
     #[test]
@@ -384,10 +346,14 @@ mod tests {
     }
 
     #[test]
-    fn pad_spec_lookup() {
-        let s = spec();
-        assert_eq!(s.button("A"), Some(ButtonId(1)));
-        assert_eq!(s.button("start"), None);
-        assert_eq!(s.button_ids(), "right, a, b");
+    fn command_names_match_serde() {
+        for c in Command::ALL {
+            let parsed: Command =
+                serde::Deserialize::deserialize(serde::de::value::StrDeserializer::<
+                    serde::de::value::Error,
+                >::new(c.name()))
+                .unwrap();
+            assert_eq!(parsed, c);
+        }
     }
 }

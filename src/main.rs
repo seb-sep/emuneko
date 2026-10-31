@@ -18,9 +18,10 @@ use clap::Parser;
 use tetanes_core::{prelude::*, video::VideoFilter};
 
 use crate::audio::{Audio, Pacer, WavDump};
-use crate::input::{ButtonId, Command, InputSpec, InputState, PadSpec, PadState};
+use crate::input::{Command, InputState, PadButton, PadState};
 use crate::keys::{Edge, KeyboardProtocol, TermEvent};
 use crate::kitty_gfx::{GfxQuery, KittyGfx, Transmit};
+use crate::nes::NesButton;
 use crate::render::{HalfBlock, Renderer, Source, Stats};
 
 const NES_W: usize = 256;
@@ -166,24 +167,18 @@ fn crop_rect(args: &Args) -> (usize, usize) {
     }
 }
 
-/// Every controller the frontend knows, for validating `[bind.*]` sections.
-fn known_pads() -> Vec<PadSpec> {
-    vec![nes::pad_spec()]
-}
-
 // --------------------------------------------------------------------------
 // Headless dump mode
 // --------------------------------------------------------------------------
 
-fn parse_holds(pad: &PadSpec, holds: &[String]) -> Result<Vec<(ButtonId, u32, u32)>> {
+fn parse_holds<B: PadButton>(holds: &[String]) -> Result<Vec<(B, u32, u32)>> {
     holds
         .iter()
         .map(|h| {
             let (name, range) = h.split_once(':').context("expected BUTTON:FROM-TO")?;
             let (a, b) = range.split_once('-').context("expected FROM-TO")?;
-            let btn = pad.button(name).with_context(|| {
-                format!("unknown button {name} (buttons: {})", pad.button_ids())
-            })?;
+            let btn = B::from_name(name)
+                .with_context(|| format!("unknown button {name} (buttons: {})", B::names()))?;
             Ok((btn, a.parse()?, b.parse()?))
         })
         .collect()
@@ -195,7 +190,7 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         .split_once('x')
         .context("--dump-size must be COLSxROWS")?;
     let (cols, rows): (usize, usize) = (cols.parse()?, rows.parse()?);
-    let holds = parse_holds(&nes::pad_spec(), &args.holds)?;
+    let holds = parse_holds::<NesButton>(&args.holds)?;
     let (y0, h) = crop_rect(args);
 
     let mut hb = HalfBlock::new(args.integer_scale);
@@ -493,13 +488,10 @@ fn restore_terminal() {
 fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
     let (config, path) = config::Config::load(args.config.as_deref())?;
-    let spec = InputSpec::new(nes::pad_spec());
-    let keymap = config
-        .keymap(&spec, &known_pads())
-        .with_context(|| match &path {
-            Some(p) => format!("in config {}", p.display()),
-            None => "in built-in bindings".into(),
-        })?;
+    let keymap = config.keymap::<NesButton>().with_context(|| match &path {
+        Some(p) => format!("in config {}", p.display()),
+        None => "in built-in bindings".into(),
+    })?;
 
     // Open audio before entering the alternate screen so errors stay visible.
     let mut pacer = if args.mute {
@@ -649,7 +641,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
                     " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
-                    pad.display(&spec.pad),
+                    pad.display(),
                     pacer.label(),
                     last.bytes,
                     hb.detail(&last),
