@@ -1,16 +1,40 @@
 # emuneko
 
-A proof-of-concept NES emulator frontend that renders directly in the terminal
-with Unicode half-block characters, or with real pixels via the
+An NES and Game Boy Advance emulator frontend that renders directly in the
+terminal with Unicode half-block characters, or with real pixels via the
 [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 when the terminal supports it, with audio via `cpal`.
 
-Emulation is done by [`tetanes-core`](https://crates.io/crates/tetanes-core);
-this crate is only the terminal frontend (video + input + audio output + frame pacing).
+Emulation is done by [`tetanes-core`](https://crates.io/crates/tetanes-core)
+(NES) and [mGBA](https://github.com/mgba-emu/mgba) 0.10.5 (GBA, built from
+source in `crates/mgba-sys`); this crate is only the terminal frontend (video +
+input + audio output + frame pacing + saves).
 
 ![gameplay at 1:1](docs/gameplay-1x.png)
 
 <sub>Nova the Squirrel (GPL-3.0 homebrew) at 1:1 — 256×112 cells, rendered from a `--dump` of the actual ANSI output.</sub>
+
+## Building
+
+```sh
+git clone --recursive git@github.com:seb-sep/emuneko.git
+# or, in an existing clone:
+git submodule update --init
+cargo build --release
+```
+
+GBA support (the default `gba` cargo feature) builds mGBA from source, so it
+needs **cmake** (3.5+), **a C compiler** (clang or gcc) and **libclang** (for
+bindgen; on macOS the Xcode command line tools provide it, on Debian/Ubuntu
+install `libclang-dev`), plus the `crates/mgba-sys/mgba` submodule. Without
+them, build the NES-only binary, which needs only Rust:
+
+```sh
+cargo build --release --no-default-features
+```
+
+The first GBA build compiles mGBA (~15 s). `cargo test --workspace` also runs
+the sys crate's layout check.
 
 ## Layout
 
@@ -22,13 +46,15 @@ brings its own button enum. The list of known consoles lives in
 
 ```
 src/
-├── main.rs            CLI, run loop and --dump, generic over any Core
+├── main.rs            CLI, console dispatch, run loop and --dump, generic over any Core
+├── rom.rs             console detection (extension / --console), .zip reader, .sav path
 ├── term.rs            raw mode, alternate screen, window size, startup probe
 ├── cores/
 │   ├── mod.rs         Core trait, VideoSpec, FrameOutput, console registry
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
 │   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
-│   └── nes.rs         TetanesCore and NesButton
+│   ├── nes.rs         TetanesCore and NesButton
+│   └── gba.rs         GbaCore (mGBA), GbaButton, save-type selection
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats
 │   ├── halfblock.rs   ▀ truecolor renderer
@@ -37,19 +63,25 @@ src/
 │   ├── mod.rs
 │   ├── output.rs      cpal output stream and sample ring
 │   ├── pacer.rs       audio-clock / timer frame pacing
+│   ├── resample.rs    core rate → device rate converter (any rate, mono/stereo)
 │   └── wav.rs         --dump-wav writer
 └── input/
     ├── mod.rs         Command, Keymap, PadState, per-frame sampling
     ├── keys.rs        PhysKey, Mods, KeyEvent, KeyboardProtocol trait
     ├── kitty.rs       kitty keyboard protocol decoder
     └── config.rs      ~/.emuneko/config.toml, generic over PadButton
+crates/mgba-sys/       mGBA built with cmake (static) + bindgen; `mgba/` is the submodule
+tests/gba.rs           headless GBA tests (PNG dumps, .sav round trip, WAV, errors)
+tests/roms/flashcount/ tiny public-domain GBA test ROMs and their source
 ```
 
 ## Cores
 
 The frontend talks to the emulator only through the `Core` trait in
 `src/cores/mod.rs`; `src/cores/nes.rs` (`TetanesCore`) is the only code that knows about
-tetanes. Each frame, `Core::step` takes a `PadState` of the core's button enum
+tetanes, and `src/cores/gba.rs` (`GbaCore`) the only code outside
+`crates/mgba-sys` that knows about mGBA. `main.rs` picks the core from the ROM
+(`src/rom.rs`) and runs the same generic `run`/`dump` for either. Each frame, `Core::step` takes a `PadState` of the core's button enum
 and returns a `FrameOutput`:
 
 - `Frame`: a borrowed, strided RGBA8 image (`data: &[u8]`, `width`, `height`,
@@ -59,8 +91,11 @@ and returns a `FrameOutput`:
   nominally in [-1, 1]; outputs clamp.
 
 `Core::video()` gives the frame rate (for pacing) and the visible area (the NES
-overscan crop, ignored with `--no-crop`). A core with another native pixel
-format converts to RGBA8 in its adapter. Renderers (`Renderer` in
+overscan crop, ignored with `--no-crop`; the whole 240×160 frame on GBA). A
+core with another native pixel format converts to RGBA8 in its adapter; mGBA's
+XBGR8 is already R, G, B, X in memory on little-endian hosts, so `GbaCore`
+hands out its 240×160 buffer (pitch 960) without copying. `Core::status()` adds
+a core-specific field to the status line (the GBA save type). Renderers (`Renderer` in
 `src/graphics/mod.rs`) take a `Frame` and a terminal area and return the bytes to
 write, so any core works with half-block and kitty graphics output.
 
@@ -109,13 +144,19 @@ losing focus clears all held keys (release events for keys let go in another
 window never arrive). Hotkeys (`q`/Esc/Ctrl-C quit, `p` pause, `r` reset, Tab
 status line) never reach the pad. The status line shows the held buttons.
 
-| NES | Keys |
+| Button | Keys (NES and GBA) |
 |---|---|
 | D-pad | Arrows / WASD |
 | A | X / K |
 | B | Z / J |
+| L (GBA) | U / C |
+| R (GBA) | I / V |
 | Start | Enter |
 | Select | Space / Backspace / Shift |
+
+The GBA shares the NES keys for the buttons both have. L and R sit next to
+them: `U`/`I` above `J`/`K` (B/A) on the right hand, and `C`/`V` continuing the
+`Z`/`X` row on the left.
 
 `P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
 
@@ -134,6 +175,10 @@ pause = ["p", "f2"]  # one key or a list
 a = ["x", "k"]
 start = "enter"
 select = []          # unbind
+
+[bind.gba]
+l = ["q", "u"]       # `q` is taken from the quit defaults
+r = "e"
 ```
 
 A binding is a single physical key, named by its unshifted US-layout
@@ -144,7 +189,8 @@ command or button replaces its defaults, and keys you assign are removed from
 the defaults you didn't touch.
 
 Each console has a fixed button enum implementing `PadButton` (`NesButton` in
-`src/cores/nes.rs`, whose `CONSOLE` is `"nes"`), and its `[bind.<console>]`
+`src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and `GbaButton` in
+`src/cores/gba.rs`, `"gba"`, with `l` and `r` besides the NES buttons), and its `[bind.<console>]`
 section deserializes straight into it, as `[commands]` does into `Command`.
 `src/input/config.rs` is generic: `Config::keymap::<B>()` parses only `B`'s
 section. An unknown button or command is a serde error with its line number.
@@ -160,20 +206,37 @@ always quits.
 
 ```sh
 cargo run --release -- path/to/game.nes
+cargo run --release -- path/to/game.gba
+cargo run --release -- "path/to/Some Game (USA).zip"   # first .nes/.gba inside
 ```
 
-Shrink your terminal font (or go fullscreen) to get closer to 256×113 cells for 1:1.
+The console comes from the extension: `.nes` → NES, `.gba` (or `.agb`) →
+GBA. For a `.zip`, the first `.nes` or `.gba` entry is used, read in memory
+(the zip isn't extracted or modified). Anything else is an error that suggests
+`--console`. Stored and deflated zip entries are supported (no ZIP64 or
+encryption).
+
+Shrink your terminal font (or go fullscreen) to get closer to 256×113 cells
+(NES) or 240×81 cells (GBA) for 1:1.
 
 Options:
+
+- `--console nes|gba` — which console the ROM is for, instead of the
+  extension (also picks the first entry of that console in a zip).
+- `--save PATH` — GBA: save file to use instead of the default (see
+  [GBA saves](#gba-saves)).
+- `--bios PATH` — GBA: boot a real GBA BIOS image (with the boot logo)
+  instead of mGBA's built-in HLE BIOS (the default; no BIOS file needed).
 
 - `--renderer auto|halfblock|kitty` — video backend (default `auto`: kitty graphics if the terminal answers the query, else half-block).
 - `--kitty-transmit auto|shm|direct` — how kitty frames are transmitted (default `auto`: shared memory if the terminal can read it, else direct).
 - `--kitty-upscale N` — pre-upscale kitty frames by N before sending (default: auto, up to 4× with shm, 1× with direct).
 - `--integer-scale` — only upscale by whole factors.
-- `--no-crop` — show all 240 lines instead of cropping 8 lines of overscan top/bottom.
-- `--ntsc` — use tetanes' NTSC composite filter (CRT look, but pixels change every frame so diffing stops helping).
+- `--no-crop` — NES: show all 240 lines instead of cropping 8 lines of overscan top/bottom.
+- `--ntsc` — NES: use tetanes' NTSC composite filter (CRT look, but pixels change every frame so diffing stops helping).
 - `--no-diff` — redraw every cell every frame (for bandwidth comparison).
-- `--mute` — no audio; frames are paced by a 60.0988 fps timer instead.
+- `--mute` — no audio; frames are paced by a timer at the console's frame
+  rate instead (60.0988 fps NES, 59.7275 fps GBA).
 - `--volume V` — output volume 0.0–1.0 (default 1). `--volume 0` keeps the
   stream and audio-driven pacing but plays silence (handy for automated runs).
 - `--audio-buffer-ms MS` — audio pacing target, 20–250 (default 33, ~2 frames).
@@ -183,17 +246,59 @@ The status line shows `audio 48k q=45ms` (device rate and audio queued after
 the latest frame, i.e. target plus up to one frame), plus ` xrun=N` if the
 device ever ran dry. Otherwise it says `muted`, `no audio` (no device / stream
 failed to open; the reason is printed before the game starts), or `audio lost`
-(the stream stopped mid-game; pacing falls back to the timer).
+(the stream stopped mid-game; pacing falls back to the timer). For GBA games
+it also shows the save type and how it was chosen, e.g.
+`save SRAM 32K (from mGBA's game table)`.
+
+## GBA saves
+
+The save file lives next to the ROM with the same stem and a `.sav`
+extension: `Game.gba` → `Game.sav`, and for a zip, next to the zip:
+`Game (USA).zip` → `Game (USA).sav`. `--save PATH` overrides it. The file is
+the raw save memory, the format mGBA, VBA-M and flash carts use, so existing
+saves can be dropped in.
+
+It is opened (created if missing) before the first reset, and mGBA maps it
+into memory and writes through, so a save made in-game is on disk as soon as
+the game writes it, and survives quitting with `q`/Esc, Ctrl-C, an error, or
+even the process being killed. On exit the core is deinitialized (which syncs
+the mapping) from `Drop`, so every path out of emuneko closes it cleanly. A
+`.sav` that emuneko created is removed again if it's still empty on exit (a
+game without save memory, or one whose save type was never determined).
+
+The save type is decided in this order, and only forced on mGBA if it's still
+unknown after mGBA's own detection:
+
+1. **An existing `.sav`'s size**: 512 B → EEPROM 4 Kbit, 8 KiB → EEPROM
+   64 Kbit, 32 KiB → SRAM, 64 KiB → Flash 512 Kbit, 128 KiB → Flash 1 Mbit
+   (a trailing RTC block is ignored).
+2. **mGBA's override table** (by game code), which mGBA applies itself.
+3. **The library ID string in the ROM**: `FLASH1M_V`, `FLASH512_V`,
+   `FLASH_V`, `SRAM_V`/`SRAM_F_V`, `EEPROM_V`, as Nintendo's SDK embeds them.
+4. Otherwise mGBA autodetects from the game's first save access.
+
+EEPROM games start as 4 Kbit and grow to 64 Kbit when the game uses the larger
+addressing. `R` (reset) keeps the save and re-applies the chosen type.
 
 ## Audio
 
-`src/audio/`. tetanes mixes mono f32 samples per emulated frame at whatever
-rate it's told; we open the default output device with its default config
-(rate, channel count, sample format), call `deck.set_sample_rate` with that
-rate, and push each frame's samples into a lock-free SPSC ring buffer
-(`rtrb`, 500 ms capacity). The cpal callback pops one sample per output frame,
-copies it to every channel, converts to the device's sample format, and plays
-silence on underrun. `P` makes the callback play silence without consuming the
+`src/audio/`. We open the default output device with its default config
+(rate, channel count, sample format). tetanes mixes mono f32 samples per
+emulated frame at whatever rate it's told, so the NES core is simply set to
+the device rate. mGBA produces stereo at the GBA's own rate (32768 Hz by
+default; games can switch to 65536 Hz or other rates mid-run), so it hands out
+its native rate and `Resampler` (`src/audio/resample.rs`) converts: cubic
+(Catmull-Rom) interpolation per channel with the phase carried across frames
+and across rate changes. Input already at the device rate passes through
+untouched, so NES audio is bit-identical to before. `--dump-wav` uses the same
+resampler to 48 kHz.
+
+Each frame's samples go into a lock-free SPSC ring buffer (`rtrb`, 500 ms
+capacity) as stereo frames (mono is duplicated). The cpal callback pops one
+frame per output frame, plays L/R on a stereo device (the average on a mono
+device and on any extra channels), converts to the device's sample format,
+and plays silence on underrun. GBA audio is stereo end to end; NES audio is
+mono on both speakers. `P` makes the callback play silence without consuming the
 queue; `R` discards what was queued before the reset. After start-up and after
 a reset the callback waits until a full device buffer is queued before playing,
 so it never plays a fragment and immediately underruns.
@@ -278,9 +383,10 @@ frames sent vs. skipped as unchanged).
 ### Tests
 
 ```sh
-cargo test                                         # key decoder, key names/config, input, probe, audio/pacing, kitty encoder unit tests
+cargo test                                         # unit tests + tests/gba.rs (headless GBA: PNG, .sav round trip, WAV)
+cargo test --workspace                             # also crates/mgba-sys's struct-layout check
 python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
-python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics
+python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics (also takes a .gba)
 python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset
 ```
 
@@ -309,7 +415,8 @@ cargo run --release -- game.nes --dump 1700 --dump-size 256x112 \
 cat frame.ans                                  # view it in a terminal
 python3 tools/ans2png.py frame.ans frame.png 4 8   # or render to PNG
 
-# Also write the run's audio (48 kHz mono 16-bit); prints duration/peak/RMS
+# Also write the run's audio (48 kHz 16-bit; mono for NES, stereo for GBA);
+# prints duration/peak/RMS
 cargo run --release -- game.nes --dump 2400 --hold start:200-205 \
   --hold start:400-405 --hold start:600-605 --dump-wav run.wav > /dev/null
 ```
@@ -336,5 +443,17 @@ Raw palette output (the default) is what makes diffing effective; with
 
 ## ROMs
 
-No ROMs are included. For a free test ROM, grab `nova.nes` from
+No game ROMs are included. For a free NES test ROM, grab `nova.nes` from
 [NovaSquirrel/NovaTheSquirrel releases](https://github.com/NovaSquirrel/NovaTheSquirrel/releases).
+`tests/roms/flashcount/` has two tiny public-domain GBA ROMs written for the
+tests (a Flash save boot counter), with their source; see its README.
+
+## Licenses
+
+GBA emulation uses [mGBA](https://github.com/mgba-emu/mgba) (Copyright ©
+2013–2022 Jeffrey Pfau), licensed under the
+[Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Its unmodified
+source is the git submodule `crates/mgba-sys/mgba` (tag 0.10.5), with its
+`LICENSE` file; binaries built with the `gba` feature contain MPL-2.0 code,
+whose source is available at that link. NES emulation uses
+[tetanes-core](https://github.com/lukexor/tetanes) (MIT/Apache-2.0).

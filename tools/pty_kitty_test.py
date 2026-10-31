@@ -4,11 +4,21 @@ pseudo-terminal and plays the terminal. It answers the graphics query (a=q),
 `CSI 16 t`, the kitty keyboard query and DA1, reads shm frames like kitty does
 (open, check size, unlink), reassembles direct (chunked base64+zlib) frames,
 and checks escape structure, skipping, resize, cleanup and shm hygiene.
-Usage: pty_kitty_test.py ROM"""
+Usage: pty_kitty_test.py ROM   (an NES ROM, or a .gba for the 240x160 GBA frame)"""
 import base64, mmap, os, pty, re, select, signal, struct, sys, time, zlib, fcntl, termios
 import _posixshmem
 
 ROM = sys.argv[1]
+GBA = ROM.lower().endswith(".gba")
+# Frame size, and expected placements: direct mode on 220x60 cells of 8x16 px,
+# and --integer-scale on 10x20 px cells (NES: x5 = 1280x1120 px = 128x56 cells;
+# GBA: x7 = 1680x1120 px = 168x56 cells).
+FW, FH = (240, 160) if GBA else (256, 224)
+DIRECT_CR = ("180", "60") if GBA else ("137", "60")
+INT_CR = ("168", "56") if GBA else ("128", "56")
+# shm mode on 220x60 cells of 10x20 px, then after resizing to 160x40 cells.
+SHM_CR = DIRECT_CR
+RESIZED_CR = ("120", "40") if GBA else ("91", "40")
 import tempfile; os.environ["HOME"] = tempfile.mkdtemp()  # ignore any real ~/.emuneko
 BIN = "./target/release/emuneko"
 STATUS = re.compile(r"input: ([^|]+?) \| pad: .*?\| +([\d.]+) MB/s \| +(\d+) B/frame \| (kitty/\w+ \d+x \d+x\d+[^|]*|halfblock[^|]*)\|")
@@ -236,9 +246,10 @@ t.pump(1.5)
 frame_checks(t, "s")
 k0 = t.frames[0]["keys"] if t.frames else {}
 img_id = k0.get("i")
-# 220x60 cells of 10x20 px -> scale 5.36 -> 137x60 cells, pre-upscaled 4x (cap)
-check("placement c x r", (k0.get("c"), k0.get("r")), ("137", "60"))
-check("pre-upscaled 4x (s x v)", (k0.get("s"), k0.get("v")), ("1024", "896"))
+# 220x60 cells of 10x20 px -> NES: scale 5.36 -> 137x60 cells (GBA: 7.5 -> 180x60),
+# pre-upscaled 4x (cap)
+check("placement c x r", (k0.get("c"), k0.get("r")), SHM_CR)
+check("pre-upscaled 4x (s x v)", (k0.get("s"), k0.get("v")), (str(4 * FW), str(4 * FH)))
 sizes = per_frame_bytes(t)
 print(f"  shm: {len(t.frames)} frames, avg {sum(sizes)/max(1,len(sizes)):.0f} tty bytes/frame "
       f"(+ {int(k0.get('s',0))*int(k0.get('v',0))*3} B via shm); status: {t.status()[1]} MB/s, {t.status()[2]} B/frame")
@@ -253,12 +264,12 @@ new = t.apcs[n0:]
 # Frames already in flight may still use the old size; the first new-size frame
 # must come right after a delete of the old placement.
 di = next((i for i, (_, k, _) in enumerate(new) if k.get("a") == "d"), None)
-fi = next((i for i, (_, k, _) in enumerate(new) if k.get("a") == "T" and k.get("c") != "137"), None)
+fi = next((i for i, (_, k, _) in enumerate(new) if k.get("a") == "T" and k.get("c") != SHM_CR[0]), None)
 check("resize: old placement deleted before first new-size frame", di is not None and fi is not None and di < fi
-      and all(k.get("c") == "137" for _, k, _ in new[:di] if k.get("a") == "T"), True)
+      and all(k.get("c") == SHM_CR[0] for _, k, _ in new[:di] if k.get("a") == "T"), True)
 if fi is not None:
     k = new[fi][1]
-    check("resize: new placement", (k.get("c"), k.get("r")), ("91", "40"))
+    check("resize: new placement", (k.get("c"), k.get("r")), RESIZED_CR)
 quit_checks(t, img_id)
 
 print("== shm offered but terminal never reads frames (stale shm policy) ==")
@@ -280,10 +291,12 @@ frame_checks(t, "d")
 k0 = t.frames[0]["keys"] if t.frames else {}
 check("o=z compression", k0.get("o"), "z")
 multi = [f for f in t.frames if len(f["chunks"]) > 1]
-check("some frames chunked, m=1 on their first chunk", bool(multi) and all(f["keys"].get("m") == "1" for f in multi), True)
+# (The flashcount GBA test screen compresses to a single chunk, so only
+# require chunking for NES.)
+check("some frames chunked, m=1 on their first chunk", (GBA or bool(multi)) and all(f["keys"].get("m") == "1" for f in multi), True)
 # 220x60 cells of 8x16 px (from CSI 16 t) -> scale 4.29 -> 137x60 cells, no pre-upscale
-check("placement c x r", (k0.get("c"), k0.get("r")), ("137", "60"))
-check("not pre-upscaled (256x224)", (k0.get("s"), k0.get("v")), ("256", "224"))
+check("placement c x r", (k0.get("c"), k0.get("r")), DIRECT_CR)
+check(f"not pre-upscaled ({FW}x{FH})", (k0.get("s"), k0.get("v")), (str(FW), str(FH)))
 sizes = per_frame_bytes(t)
 print(f"  direct: {len(t.frames)} frames, avg {sum(sizes)/max(1,len(sizes)):.0f} tty bytes/frame, "
       f"max chunks/frame {max(len(f['chunks']) for f in t.frames) if t.frames else 0}")
@@ -295,9 +308,8 @@ check("renderer", (t.renderer() or "").split(" ")[0], "kitty/direct")
 check("only the t=d query (shm not probed)", [k.get("t") for k, _ in t.queries], ["d"])
 frame_checks(t, "d")
 k0 = t.frames[0]["keys"] if t.frames else {}
-check("upscale 2 (512x448)", (k0.get("s"), k0.get("v")), ("512", "448"))
-# integer scale 5 on 10x20 cells: 1280x1120 px = 128 x 56 cells
-check("integer-scale placement", (k0.get("c"), k0.get("r")), ("128", "56"))
+check(f"upscale 2 ({2*FW}x{2*FH})", (k0.get("s"), k0.get("v")), (str(2 * FW), str(2 * FH)))
+check("integer-scale placement", (k0.get("c"), k0.get("r")), INT_CR)
 quit_checks(t, k0.get("i"))
 
 print("== terminal ignores the graphics query (answers DA1) -> half-block ==")
