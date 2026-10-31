@@ -1,0 +1,482 @@
+mod input;
+mod render;
+
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use crossterm::{
+    cursor,
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute, queue,
+    terminal::{self, ClearType},
+};
+use tetanes_core::{prelude::*, video::VideoFilter};
+
+use crate::input::{Button, InputState};
+use crate::render::{HalfBlock, Source, Stats};
+
+const NES_W: usize = 256;
+const NES_H: usize = 240;
+/// NTSC NES frame rate.
+const NES_FPS: f64 = 60.0988;
+
+#[derive(Parser, Debug)]
+#[command(
+    version,
+    about = "Proof-of-concept NES emulator that renders with half-block characters in the terminal"
+)]
+struct Args {
+    /// Path to an iNES (.nes) ROM.
+    rom: PathBuf,
+
+    /// Show the full 240 scanlines instead of cropping 8 lines of overscan
+    /// from the top and bottom (most TVs hid them).
+    #[arg(long)]
+    no_crop: bool,
+
+    /// Only scale by whole-number factors when upscaling.
+    #[arg(long)]
+    integer_scale: bool,
+
+    /// Use tetanes' NTSC composite filter instead of raw palette colors.
+    /// Looks more like a CRT but changes pixels every frame, which defeats diffing.
+    #[arg(long)]
+    ntsc: bool,
+
+    /// Redraw every cell every frame instead of diffing (for comparison).
+    #[arg(long)]
+    no_diff: bool,
+
+    /// Headless: run N frames, print the final frame as ANSI to stdout, print
+    /// bandwidth stats to stderr, and exit. Useful for screenshots/benchmarks.
+    #[arg(long, value_name = "N")]
+    dump: Option<u32>,
+
+    /// Terminal size to assume in --dump mode, as COLSxROWS.
+    #[arg(long, default_value = "128x60", value_name = "COLSxROWS")]
+    dump_size: String,
+
+    /// Scripted input for --dump mode: BUTTON:FROM-TO (frame numbers),
+    /// e.g. `start:90-95`. Can be repeated.
+    #[arg(long = "hold", value_name = "BUTTON:FROM-TO")]
+    holds: Vec<String>,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+
+    let mut cfg = Config::default();
+    cfg.filter = if args.ntsc {
+        VideoFilter::Ntsc
+    } else {
+        VideoFilter::Pixellate
+    };
+    let cfg = cfg
+        .with_headless_mode(HeadlessMode::NO_AUDIO)
+        .with_sram_dir(None);
+    let mut deck = ControlDeck::with_config(cfg);
+    deck.load_rom_path(&args.rom)
+        .with_context(|| format!("loading ROM {}", args.rom.display()))?;
+
+    if let Some(n) = args.dump {
+        return dump(&mut deck, &args, n);
+    }
+    run(&mut deck, &args)
+}
+
+fn crop_rect(args: &Args) -> (usize, usize) {
+    if args.no_crop {
+        (0, NES_H)
+    } else {
+        (8, NES_H - 16)
+    }
+}
+
+fn apply_buttons(deck: &mut ControlDeck, pressed: impl Fn(Button) -> bool) {
+    let pad = deck.joypad_mut(Player::One);
+    for b in Button::ALL {
+        pad.set_button(b.nes(), pressed(b));
+    }
+}
+
+// --------------------------------------------------------------------------
+// Headless dump mode
+// --------------------------------------------------------------------------
+
+fn parse_holds(holds: &[String]) -> Result<Vec<(Button, u32, u32)>> {
+    holds
+        .iter()
+        .map(|h| {
+            let (name, range) = h.split_once(':').context("expected BUTTON:FROM-TO")?;
+            let (a, b) = range.split_once('-').context("expected FROM-TO")?;
+            let btn = Button::from_name(name).with_context(|| format!("unknown button {name}"))?;
+            Ok((btn, a.parse()?, b.parse()?))
+        })
+        .collect()
+}
+
+fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
+    let (cols, rows) = args
+        .dump_size
+        .split_once('x')
+        .context("--dump-size must be COLSxROWS")?;
+    let (cols, rows): (usize, usize) = (cols.parse()?, rows.parse()?);
+    let holds = parse_holds(&args.holds)?;
+    let (y0, h) = crop_rect(args);
+
+    let mut hb = HalfBlock::new(args.integer_scale);
+    hb.layout(cols, rows, NES_W, h);
+
+    let mut diff_total = 0usize;
+    let mut full_total = 0usize;
+    let mut emu_time = Duration::ZERO;
+    let mut render_time = Duration::ZERO;
+    let mut last = Stats::default();
+    for f in 0..frames {
+        apply_buttons(deck, |b| {
+            holds
+                .iter()
+                .any(|&(hb, a, z)| hb == b && (a..=z).contains(&f))
+        });
+        let t = Instant::now();
+        let _ = deck.clock_frame()?;
+        emu_time += t.elapsed();
+        let fb = deck.frame_buffer();
+        let src = Source {
+            rgba: fb,
+            stride_px: NES_W,
+            x0: 0,
+            y0,
+        };
+        let t = Instant::now();
+        let s = hb.render(&src, args.no_diff);
+        render_time += t.elapsed();
+        diff_total += s.bytes;
+        last = s;
+        // Measure what a full redraw would have cost without disturbing diff state.
+        let mut hb_full = HalfBlock::new(args.integer_scale);
+        hb_full.layout(cols, rows, NES_W, h);
+        full_total += hb_full.render(&src, true).bytes;
+    }
+
+    // Final frame as a full redraw so the dump is a standalone picture.
+    let fb = deck.frame_buffer();
+    let src = Source {
+        rgba: fb,
+        stride_px: NES_W,
+        x0: 0,
+        y0,
+    };
+    let mut hb_out = HalfBlock::new(args.integer_scale);
+    hb_out.layout(cols, rows, NES_W, h);
+    hb_out.render(&src, true);
+    let (iw, ih) = hb_out.image_cells();
+    let mut stdout = io::stdout().lock();
+    // Re-encode as plain lines (no absolute cursor moves) so it can be `cat`ed.
+    stdout.write_all(&linearize(&hb_out.out, ih))?;
+    stdout.flush()?;
+
+    let n = frames.max(1) as f64;
+    eprintln!(
+        "image: {iw}x{ih} cells ({}x{} px) | frames: {frames}\n\
+         avg bytes/frame: diffed {:.0} B, full {:.0} B  => at 60 fps: {:.2} MB/s vs {:.2} MB/s\n\
+         last frame: {}/{} cells changed\n\
+         avg emu {:.3} ms/frame, avg render {:.3} ms/frame",
+        iw,
+        ih * 2,
+        diff_total as f64 / n,
+        full_total as f64 / n,
+        diff_total as f64 / n * 60.0 / 1e6,
+        full_total as f64 / n * 60.0 / 1e6,
+        last.cells_changed,
+        last.cells_total,
+        emu_time.as_secs_f64() * 1e3 / n,
+        render_time.as_secs_f64() * 1e3 / n,
+    );
+    Ok(())
+}
+
+/// Convert a full-redraw byte stream (which positions each row with CSI H)
+/// into newline-separated rows, for piping to a file or `cat`. Colors are reset
+/// at each line end and re-applied at the start of the next line, since the
+/// encoder assumes SGR state carries across rows.
+fn linearize(stream: &[u8], rows: usize) -> Vec<u8> {
+    let s = String::from_utf8_lossy(stream);
+    let mut out = String::with_capacity(stream.len() + rows * 48);
+    let (mut fg, mut bg) = (String::new(), String::new());
+    let mut first = true;
+    let mut rest: &str = &s;
+    while let Some(pos) = rest.find("\x1b[") {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos + 2..];
+        let end = tail
+            .find(|c: char| c.is_ascii_alphabetic())
+            .unwrap_or(tail.len() - 1);
+        let (params, cmd) = (&tail[..end], &tail[end..end + 1]);
+        match cmd {
+            "H" => {
+                if !first {
+                    out.push_str("\x1b[0m\n");
+                }
+                first = false;
+                for sgr in [&fg, &bg] {
+                    if !sgr.is_empty() {
+                        out.push_str(&format!("\x1b[{sgr}m"));
+                    }
+                }
+            }
+            "m" => {
+                let p: Vec<&str> = params.split(';').collect();
+                let mut i = 0;
+                while i < p.len() {
+                    match p[i] {
+                        "38" | "48" if i + 4 < p.len() => {
+                            let v = p[i..i + 5].join(";");
+                            if p[i] == "38" {
+                                fg = v
+                            } else {
+                                bg = v
+                            }
+                            i += 5;
+                        }
+                        "0" | "" => {
+                            fg.clear();
+                            bg.clear();
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                out.push_str(&format!("\x1b[{params}m"));
+            }
+            _ => {} // drop sync-update and other private modes
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out.push_str("\x1b[0m\n");
+    out.into_bytes()
+}
+
+// --------------------------------------------------------------------------
+// Interactive mode
+// --------------------------------------------------------------------------
+
+struct TermGuard {
+    enhanced_keys: bool,
+}
+
+impl TermGuard {
+    fn enter() -> Result<Self> {
+        terminal::enable_raw_mode()?;
+        let mut out = io::stdout();
+        execute!(
+            out,
+            terminal::EnterAlternateScreen,
+            cursor::Hide,
+            terminal::Clear(ClearType::All)
+        )?;
+        // The kitty keyboard protocol gives real key-release events, which a
+        // game needs to know whether a button is *held*. Fall back to a
+        // timeout-based heuristic on terminals that don't support it.
+        let enhanced_keys = matches!(terminal::supports_keyboard_enhancement(), Ok(true));
+        if enhanced_keys {
+            use crossterm::event::{KeyboardEnhancementFlags as F, PushKeyboardEnhancementFlags};
+            execute!(
+                out,
+                PushKeyboardEnhancementFlags(
+                    F::DISAMBIGUATE_ESCAPE_CODES
+                        | F::REPORT_EVENT_TYPES
+                        | F::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                )
+            )?;
+        }
+        Ok(Self { enhanced_keys })
+    }
+}
+
+impl Drop for TermGuard {
+    fn drop(&mut self) {
+        restore_terminal(self.enhanced_keys);
+    }
+}
+
+fn restore_terminal(enhanced: bool) {
+    let mut out = io::stdout();
+    if enhanced {
+        let _ = execute!(out, crossterm::event::PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(
+        out,
+        crossterm::style::ResetColor,
+        cursor::Show,
+        terminal::LeaveAlternateScreen
+    );
+    let _ = terminal::disable_raw_mode();
+}
+
+fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
+    let guard = TermGuard::enter()?;
+    let enhanced = guard.enhanced_keys;
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal(enhanced);
+        default_hook(info);
+    }));
+
+    let (y0, h) = crop_rect(args);
+    let mut hb = HalfBlock::new(args.integer_scale);
+    let mut input = InputState::new(guard.enhanced_keys);
+    let mut stdout = io::stdout().lock();
+
+    let frame_dur = Duration::from_secs_f64(1.0 / NES_FPS);
+    let mut next_frame = Instant::now();
+    let mut need_clear = true;
+    let mut paused = false;
+    let mut show_stats = true;
+
+    // Rolling stats.
+    let mut win_start = Instant::now();
+    let mut win_frames = 0u32;
+    let mut win_drawn = 0u32;
+    let mut win_bytes = 0usize;
+    let mut win_render = Duration::ZERO;
+    let mut fps = 0.0;
+    let mut drawn_fps = 0.0;
+    let mut mbps = 0.0;
+    let mut render_ms = 0.0;
+
+    'main: loop {
+        // ---- input ----
+        while event::poll(Duration::ZERO)? {
+            match event::read()? {
+                Event::Key(k) => {
+                    let ctrl_c =
+                        k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+                    if k.kind == KeyEventKind::Press {
+                        match k.code {
+                            KeyCode::Esc | KeyCode::Char('q') => break 'main,
+                            _ if ctrl_c => break 'main,
+                            KeyCode::Char('p') => paused = !paused,
+                            KeyCode::Char('r') => deck.reset(ResetKind::Soft),
+                            KeyCode::Tab => {
+                                show_stats = !show_stats;
+                                need_clear = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    input.on_key(&k);
+                }
+                Event::Resize(..) => need_clear = true,
+                Event::FocusLost => input.clear(),
+                _ => {}
+            }
+        }
+
+        // ---- layout ----
+        let (tc, tr) = terminal::size()?;
+        let status_rows = usize::from(show_stats);
+        hb.layout(
+            tc as usize,
+            (tr as usize).saturating_sub(status_rows).max(1),
+            NES_W,
+            h,
+        );
+        if need_clear {
+            queue!(
+                stdout,
+                crossterm::style::ResetColor,
+                terminal::Clear(ClearType::All)
+            )?;
+            hb.invalidate();
+            need_clear = false;
+        }
+
+        // ---- emulate ----
+        let now = Instant::now();
+        if !paused {
+            let held = input.held(now);
+            apply_buttons(deck, |b| held.contains(&b));
+            let _ = deck.clock_frame()?;
+            win_frames += 1;
+        }
+
+        // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
+        next_frame += frame_dur;
+        let behind = Instant::now() > next_frame + frame_dur;
+        if !behind {
+            let fb = deck.frame_buffer();
+            let src = Source {
+                rgba: fb,
+                stride_px: NES_W,
+                x0: 0,
+                y0,
+            };
+            let t = Instant::now();
+            let last = hb.render(&src, args.no_diff);
+            win_render += t.elapsed();
+            stdout.write_all(&hb.out)?;
+            win_bytes += last.bytes;
+            win_drawn += 1;
+
+            if show_stats {
+                let (iw, ih) = hb.image_cells();
+                let line = format!(
+                    " {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {}/{} cells | render {render_ms:.2} ms | {iw}x{ih} cells | keys: {}{}",
+                    last.bytes,
+                    last.cells_changed,
+                    last.cells_total,
+                    if input.enhanced() {
+                        "kitty (press/release)"
+                    } else {
+                        "legacy (timeout)"
+                    },
+                    if paused { " | PAUSED" } else { "" },
+                );
+                let line: String = line.chars().take(tc as usize).collect();
+                queue!(
+                    stdout,
+                    cursor::MoveTo(0, tr.saturating_sub(1)),
+                    crossterm::style::ResetColor,
+                    terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(line)
+                )?;
+            }
+            stdout.flush()?;
+        }
+
+        let el = win_start.elapsed();
+        if el >= Duration::from_millis(500) {
+            let s = el.as_secs_f64();
+            fps = win_frames as f64 / s;
+            drawn_fps = win_drawn as f64 / s;
+            mbps = win_bytes as f64 / s / 1e6;
+            render_ms = if win_drawn > 0 {
+                win_render.as_secs_f64() * 1e3 / win_drawn as f64
+            } else {
+                0.0
+            };
+            win_start = Instant::now();
+            (win_frames, win_drawn, win_bytes, win_render) = (0, 0, 0, Duration::ZERO);
+        }
+
+        // ---- pace ----
+        let now = Instant::now();
+        if next_frame > now {
+            std::thread::sleep(next_frame - now);
+        } else if now - next_frame > frame_dur * 10 {
+            // Way behind (e.g. terminal stalled); resync instead of fast-forwarding.
+            next_frame = now;
+        }
+    }
+
+    drop(stdout);
+    drop(guard);
+    Ok(())
+}
