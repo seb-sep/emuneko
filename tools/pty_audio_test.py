@@ -14,6 +14,7 @@ argv = sys.argv[1:]
 extra = argv[argv.index("--") + 1:] if "--" in argv else []
 argv = argv[: argv.index("--")] if "--" in argv else argv
 ROM = argv[0]
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()  # ignore any real config
 SECS = float(argv[1]) if len(argv) > 1 else 10.0
 if not any(a.startswith("--volume") or a == "--mute" for a in extra):
     extra = ["--volume", "0", *extra]

@@ -1,4 +1,5 @@
 mod audio;
+mod config;
 mod input;
 mod keys;
 mod kitty_gfx;
@@ -117,6 +118,12 @@ struct Args {
     /// With --dump: also write the final frame (cropped, 1:1) as a PNG.
     #[arg(long, value_name = "PATH")]
     dump_png: Option<PathBuf>,
+
+    /// Key bindings file (TOML; see config.example.toml). Default:
+    /// $XDG_CONFIG_HOME/emuneko/config.toml or ~/.config/emuneko/config.toml,
+    /// if it exists.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -481,6 +488,13 @@ fn restore_terminal() {
 }
 
 fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
+    // Config errors print before the alternate screen, like audio errors.
+    let (config, path) = config::Config::load(args.config.as_deref())?;
+    let keymap = config.keymap().with_context(|| match &path {
+        Some(p) => format!("in config {}", p.display()),
+        None => "in built-in bindings".into(),
+    })?;
+
     // Open audio before entering the alternate screen so errors stay visible.
     let mut pacer = if args.mute {
         Pacer::new(None, "muted", NES_FPS, args.audio_buffer_ms)
@@ -515,7 +529,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         )),
         None => Box::new(HalfBlock::new(args.integer_scale)),
     };
-    let mut input = InputState::default();
+    let mut input = InputState::new(keymap);
     let input_label = session.keyboard.label();
     let mut stdout = io::stdout().lock();
     let mut tty_bytes = Vec::new();
@@ -552,7 +566,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             match ev {
                 TermEvent::Focus(false) => input.release_all(),
                 TermEvent::Focus(true) => {}
-                TermEvent::Key(k) => match input::command(k) {
+                TermEvent::Key(k) => match input.command(k) {
                     Some(cmd) => {
                         if k.edge != Edge::Down {
                             continue;

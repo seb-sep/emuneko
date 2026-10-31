@@ -3,9 +3,11 @@
 terminal (answering the startup probe's kitty keyboard query, or not), sends
 kitty key sequences, and reads back the `pad:` field of the status line.
 Usage: pty_input_test.py ROM"""
-import os, pty, re, select, struct, sys, time, fcntl, termios
+import os, pty, re, select, struct, sys, tempfile, time, fcntl, termios
 
 ROM = sys.argv[1]
+# Ignore any real ~/.config/emuneko/config.toml.
+CFG_DIR = tempfile.mkdtemp(); os.environ["XDG_CONFIG_HOME"] = CFG_DIR
 BIN = "./target/release/emuneko"
 PAD = re.compile(r"input: ([^|]+?) \| pad: (.*?)\s*\|")
 
@@ -77,6 +79,31 @@ t.send(b"\x1b[112;1:3u\x1b[112u"); t.pump(0.2); check("p unpauses", "PAUSED" in 
 t.send(b"\x1b[113u"); code = t.finish()
 check("exit code", code, 0); check("popped flags on exit", b"\x1b[<u" in t.buf, True)
 check("left alt screen", t.buf.rfind(b"\x1b[?1049l") > t.buf.rfind(b"\x1b[<u"), True)
+
+print("== config file remaps keys ==")
+cfg = os.path.join(CFG_DIR, "remap.toml")
+open(cfg, "w").write('[bind.nes]\na = "m"\nup = ["i", "ArrowUp"]\n[commands]\nquit = "ctrl+x"\n')
+t = Term(["--config", cfg]); t.pump(1.0)
+t.send(b"\x1b[109u"); check("m -> A", t.pad(), "A")
+t.send(b"\x1b[109;1:3u\x1b[120u"); check("x no longer A", t.pad(), "-")
+t.send(b"\x1b[120;1:3u\x1b[105u"); check("i -> Up", t.pad(), "↑")
+t.send(b"\x1b[105;1:3u\x1b[119u"); check("w no longer Up (up overridden)", t.pad(), "-")
+t.send(b"\x1b[119;1:3u\x1b[113u"); t.pump(0.3); check("q no longer quits", os.waitpid(t.pid, os.WNOHANG)[0], 0)
+t.send(b"\x1b[113;1:3u\x1b[120;5u"); check("ctrl+x quits", t.finish(), 0)
+
+print("== config default path ==")
+os.makedirs(os.path.join(CFG_DIR, "emuneko"))
+open(os.path.join(CFG_DIR, "emuneko", "config.toml"), "w").write('[bind.nes]\nb = "n"\n')
+t = Term([]); t.pump(1.0)
+t.send(b"\x1b[110u"); check("n -> B via $XDG_CONFIG_HOME/emuneko/config.toml", t.pad(), "B")
+t.send(b"\x1b[110;1:3u\x1b[113u"); check("exit code", t.finish(), 0)
+os.remove(os.path.join(CFG_DIR, "emuneko", "config.toml"))
+
+print("== bad config fails before touching the screen ==")
+open(cfg, "w").write('[bind.nes]\njump = "x"\n')
+t = Term(["--config", cfg]); code = t.finish()
+check("exit code", code, 1); check("names the field", "unknown field `jump`" in t.text(), True)
+check("never entered the alt screen", b"\x1b[?1049h" in t.buf, False)
 
 print("== ctrl+c quits ==")
 t = Term([]); t.pump(0.8); t.send(b"\x1b[99;5u"); check("exit code", t.finish(), 0)

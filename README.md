@@ -67,6 +67,32 @@ status line) never reach the pad. The status line shows the held buttons.
 
 `P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
 
+### Key bindings
+
+Bindings are read from `~/.config/emuneko/config.toml` (or
+`$XDG_CONFIG_HOME/emuneko/config.toml`, or `--config PATH`) if it exists.
+[`config.example.toml`](config.example.toml) lists every option with its
+default:
+
+```toml
+[bind.nes]
+a = ["x", "k"]       # one key or a list
+start = "enter"
+select = []          # unbind
+
+[commands]
+pause = ["p", "ctrl+p"]
+```
+
+Keys are physical positions named by their unshifted US-layout character
+(`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`, `leftshift`,
+or `shift` for either side); web `KeyboardEvent.code` names like `KeyX` and
+`ArrowUp` work too. Setting a button or command replaces its defaults, and
+keys you assign are removed from the defaults you didn't touch. Commands can
+take modifiers (`ctrl+p`); game buttons can't. Unknown fields, bad key names
+and keys bound to both a button and a command are errors, reported with the
+line. Ctrl-C always quits.
+
 ## Usage
 
 ```sh
@@ -189,7 +215,7 @@ frames sent vs. skipped as unchanged).
 ### Tests
 
 ```sh
-cargo test                                         # key decoder, input, probe, audio/pacing, kitty encoder unit tests
+cargo test                                         # key decoder, key names/config, input, probe, audio/pacing, kitty encoder unit tests
 python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
 python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics
 python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset

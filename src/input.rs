@@ -1,15 +1,17 @@
-//! Key events -> NES controller state and emulator commands.
+//! Key events -> NES controller state and emulator commands, via a
+//! [`Keymap`] (built from the config file, see [`crate::config`]).
 //!
 //! [`InputState`] tracks *physical keys* rather than buttons, so holding
 //! `Right` and `D` and releasing one keeps the D-pad held. It's sampled once
 //! per emulated frame; a key pressed and released between two samples still
 //! counts as held for one frame, so quick taps are never lost.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tetanes_core::input::JoypadBtnState;
 
-use crate::keys::{Edge, KeyEvent, Mods, PhysKey};
+use crate::config::{CTRL_C, Config};
+use crate::keys::{Chord, Edge, KeyEvent, PhysKey};
 
 // --------------------------------------------------------------------------
 // Buttons + key mapping
@@ -69,35 +71,24 @@ impl Button {
         }
     }
 
-    pub fn from_name(s: &str) -> Option<Self> {
-        Some(match s.to_ascii_lowercase().as_str() {
-            "up" => Button::Up,
-            "down" => Button::Down,
-            "left" => Button::Left,
-            "right" => Button::Right,
-            "a" => Button::A,
-            "b" => Button::B,
-            "select" => Button::Select,
-            "start" => Button::Start,
-            _ => return None,
-        })
+    /// Name in the config file and `--hold`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Button::Up => "up",
+            Button::Down => "down",
+            Button::Left => "left",
+            Button::Right => "right",
+            Button::A => "a",
+            Button::B => "b",
+            Button::Select => "select",
+            Button::Start => "start",
+        }
     }
-}
 
-/// Default keymap, by physical key (US-layout names).
-fn map_key(key: PhysKey) -> Option<Button> {
-    use PhysKey::*;
-    Some(match key {
-        Up | Us('w') => Button::Up,
-        Down | Us('s') => Button::Down,
-        Left | Us('a') => Button::Left,
-        Right | Us('d') => Button::Right,
-        Us('x' | 'k') => Button::A,
-        Us('z' | 'j') => Button::B,
-        Enter | KpEnter => Button::Start,
-        Backspace | Us(' ') | LeftShift | RightShift => Button::Select,
-        _ => return None,
-    })
+    pub fn from_name(s: &str) -> Option<Self> {
+        let s = s.to_ascii_lowercase();
+        Button::ALL.into_iter().find(|b| b.name() == s)
+    }
 }
 
 /// Set of held NES buttons.
@@ -107,6 +98,14 @@ pub struct Buttons(u8);
 impl Buttons {
     fn insert(&mut self, b: Button) {
         self.0 |= b.bit();
+    }
+
+    fn union(self, other: Buttons) -> Buttons {
+        Buttons(self.0 | other.0)
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
     }
 
     pub fn contains(self, b: Button) -> bool {
@@ -140,18 +139,85 @@ pub enum Command {
     ToggleStats,
 }
 
-/// Hotkeys, on key down only. Keys bound to commands never reach the pad.
-pub fn command(ev: &KeyEvent) -> Option<Command> {
-    use PhysKey::*;
-    let cmd = match ev.key {
-        Escape | Us('q') => Command::Quit,
-        Us('c') if ev.mods.contains(Mods::CTRL) => Command::Quit,
-        Us('p') => Command::Pause,
-        Us('r') => Command::Reset,
-        Tab => Command::ToggleStats,
-        _ => return None,
-    };
-    Some(cmd)
+impl Command {
+    /// Name in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Command::Quit => "quit",
+            Command::Pause => "pause",
+            Command::Reset => "reset",
+            Command::ToggleStats => "stats",
+        }
+    }
+}
+
+// --------------------------------------------------------------------------
+// Keymap
+// --------------------------------------------------------------------------
+
+/// Resolved bindings: physical key -> pad buttons, chord -> command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keymap {
+    pad: HashMap<PhysKey, Buttons>,
+    commands: Vec<(Chord, Command)>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Config::default()
+            .keymap()
+            .expect("built-in bindings are valid")
+    }
+}
+
+impl Keymap {
+    pub(crate) fn empty() -> Self {
+        Keymap {
+            pad: HashMap::new(),
+            commands: Vec::new(),
+        }
+    }
+
+    pub(crate) fn bind_button(&mut self, key: PhysKey, b: Button) {
+        self.pad.entry(key).or_default().insert(b);
+    }
+
+    pub(crate) fn bind_command(&mut self, chord: Chord, c: Command) {
+        if !self.commands.contains(&(chord, c)) {
+            self.commands.push((chord, c));
+        }
+    }
+
+    fn buttons(&self, key: PhysKey) -> Buttons {
+        self.pad.get(&key).copied().unwrap_or_default()
+    }
+
+    pub fn buttons_for(&self, key: PhysKey) -> Vec<Button> {
+        let b = self.buttons(key);
+        Button::ALL.into_iter().filter(|x| b.contains(*x)).collect()
+    }
+
+    pub(crate) fn command_for(&self, chord: Chord) -> Option<Command> {
+        self.commands
+            .iter()
+            .find(|(c, _)| *c == chord)
+            .map(|(_, cmd)| *cmd)
+    }
+
+    /// The command for a key event, if any. A binding matches when its
+    /// modifiers are held (extra ones are fine: `q` also fires on Shift+Q);
+    /// the binding with the most modifiers wins. Ctrl+C always quits.
+    /// Keys that hit a command never reach the pad.
+    pub fn command(&self, ev: &KeyEvent) -> Option<Command> {
+        if ev.key == CTRL_C.key && ev.mods.contains(CTRL_C.mods) {
+            return Some(Command::Quit);
+        }
+        self.commands
+            .iter()
+            .filter(|(c, _)| c.key == ev.key && ev.mods.contains(c.mods))
+            .max_by_key(|(c, _)| c.mods.count())
+            .map(|(_, cmd)| *cmd)
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -160,14 +226,26 @@ pub fn command(ev: &KeyEvent) -> Option<Command> {
 
 #[derive(Default)]
 pub struct InputState {
+    keymap: Keymap,
     held: HashSet<PhysKey>,
     /// Pressed since the last [`sample`](Self::sample), even if released again.
     tapped: HashSet<PhysKey>,
 }
 
 impl InputState {
+    pub fn new(keymap: Keymap) -> Self {
+        InputState {
+            keymap,
+            ..Default::default()
+        }
+    }
+
+    pub fn command(&self, ev: &KeyEvent) -> Option<Command> {
+        self.keymap.command(ev)
+    }
+
     pub fn apply(&mut self, ev: &KeyEvent) {
-        if map_key(ev.key).is_none() {
+        if self.keymap.buttons(ev.key).is_empty() {
             return;
         }
         match ev.edge {
@@ -189,12 +267,11 @@ impl InputState {
 
     /// Buttons for the next emulated frame.
     pub fn sample(&mut self) -> Buttons {
-        let mut b = Buttons::default();
-        for k in self.held.iter().chain(&self.tapped) {
-            if let Some(btn) = map_key(*k) {
-                b.insert(btn);
-            }
-        }
+        let b = self
+            .held
+            .iter()
+            .chain(&self.tapped)
+            .fold(Buttons::default(), |b, k| b.union(self.keymap.buttons(*k)));
         self.tapped.clear();
         b
     }
@@ -207,6 +284,7 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::Mods;
 
     fn ev(key: PhysKey, edge: Edge) -> KeyEvent {
         KeyEvent {
@@ -260,17 +338,33 @@ mod tests {
 
     #[test]
     fn commands() {
+        let km = Keymap::default();
         let ctrl_c = KeyEvent {
             key: PhysKey::Us('c'),
             edge: Edge::Down,
             mods: Mods::CTRL,
         };
-        assert_eq!(command(&ctrl_c), Some(Command::Quit));
-        assert_eq!(command(&ev(PhysKey::Us('c'), Edge::Down)), None);
+        assert_eq!(km.command(&ctrl_c), Some(Command::Quit));
+        assert_eq!(km.command(&ev(PhysKey::Us('c'), Edge::Down)), None);
         assert_eq!(
-            command(&ev(PhysKey::Tab, Edge::Down)),
+            km.command(&ev(PhysKey::Tab, Edge::Down)),
             Some(Command::ToggleStats)
         );
-        assert_eq!(command(&ev(PhysKey::Us('x'), Edge::Down)), None);
+        assert_eq!(km.command(&ev(PhysKey::Us('x'), Edge::Down)), None);
+        let shift_q = KeyEvent {
+            mods: Mods::SHIFT,
+            ..ev(PhysKey::Us('q'), Edge::Down)
+        };
+        assert_eq!(km.command(&shift_q), Some(Command::Quit));
+    }
+
+    #[test]
+    fn one_key_two_buttons() {
+        let mut km = Keymap::empty();
+        km.bind_button(PhysKey::Us('e'), Button::Up);
+        km.bind_button(PhysKey::Us('e'), Button::Right);
+        let mut s = InputState::new(km);
+        s.apply(&ev(PhysKey::Us('e'), Edge::Down));
+        assert_eq!(s.sample().display(), "↑ →");
     }
 }
