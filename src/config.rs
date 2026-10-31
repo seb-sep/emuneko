@@ -290,9 +290,9 @@ mod tests {
     #[test]
     fn override_replaces_and_steals() {
         let km = keymap("[bind.nes]\na = \"w\"\n").unwrap();
-        assert_eq!(km.get(PhysKey::Us('w')), btn(NesButton::A));
-        assert_eq!(km.get(PhysKey::Us('x')), None);
-        assert_eq!(km.get(PhysKey::Us('k')), None);
+        assert_eq!(km.get(PhysKey::Char('w')), btn(NesButton::A));
+        assert_eq!(km.get(PhysKey::Char('x')), None);
+        assert_eq!(km.get(PhysKey::Char('k')), None);
         // Up keeps its other default.
         assert_eq!(km.get(PhysKey::Up), btn(NesButton::Up));
     }
@@ -301,18 +301,18 @@ mod tests {
     fn commands_steal_from_buttons() {
         let km = keymap("[commands]\npause = \"x\"\n").unwrap();
         assert_eq!(
-            km.get(PhysKey::Us('x')),
+            km.get(PhysKey::Char('x')),
             Some(Action::Command(Command::Pause))
         );
-        assert_eq!(km.get(PhysKey::Us('p')), None);
-        assert_eq!(km.get(PhysKey::Us('k')), btn(NesButton::A));
+        assert_eq!(km.get(PhysKey::Char('p')), None);
+        assert_eq!(km.get(PhysKey::Char('k')), btn(NesButton::A));
     }
 
     #[test]
     fn unbind_and_list() {
         let km = keymap("[bind.nes]\nselect = []\nb = [\"z\", \"KeyN\"]\n").unwrap();
-        assert_eq!(km.get(PhysKey::Us(' ')), None);
-        assert_eq!(km.get(PhysKey::Us('n')), btn(NesButton::B));
+        assert_eq!(km.get(PhysKey::Char(' ')), None);
+        assert_eq!(km.get(PhysKey::Char('n')), btn(NesButton::B));
     }
 
     #[test]

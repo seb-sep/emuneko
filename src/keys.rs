@@ -1,7 +1,7 @@
 //! Keyboard events in emuneko's own types, and the decoder that produces them
 //! from the kitty keyboard protocol.
 //!
-//! Keys are identified by *physical position*: [`PhysKey::Us`] is "the key
+//! Keys are identified by *physical position*: [`PhysKey::Char`] is "the key
 //! that types this character on a US layout". With the alternate-keys flag,
 //! kitty reports that position as the *base layout key*, so bindings keep their
 //! shape on AZERTY, Dvorak, etc. (e.g. WASD stays a diamond).
@@ -14,9 +14,11 @@ use std::time::{Duration, Instant};
 /// A physical key.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PhysKey {
-    /// A key that types a character, named by what it types on a US layout,
-    /// unshifted: `Us('w')`, `Us('1')`, `Us(' ')`, `Us('[')`.
-    Us(char),
+    /// A key that types a character, identified by its *position*: the
+    /// character it types on a US layout, unshifted. `Char('w')`,
+    /// `Char('1')`, `Char(' ')`, `Char('[')`. On AZERTY the key that types
+    /// `z` is still `Char('w')`.
+    Char(char),
     Enter,
     Tab,
     Backspace,
@@ -72,7 +74,7 @@ impl PhysKey {
             57450 => PhysKey::RightSuper,
             _ => match char::from_u32(cp) {
                 Some(c) if !c.is_control() && !(0xE000..=0xF8FF).contains(&cp) => {
-                    PhysKey::Us(c.to_lowercase().next().unwrap_or(c))
+                    PhysKey::Char(c.to_lowercase().next().unwrap_or(c))
                 }
                 _ => PhysKey::Other(cp),
             },
@@ -145,7 +147,7 @@ const US_PUNCT: &str = "`-=[]\\;',./";
 /// `ArrowUp`, `arrow_up` and `arrow-up` are the same. Includes the web
 /// `KeyboardEvent.code` names (`ArrowUp`, `ShiftLeft`, `Numpad0`, ...).
 const NAMES: &[(&str, PhysKey)] = &[
-    ("space", PhysKey::Us(' ')),
+    ("space", PhysKey::Char(' ')),
     ("enter", PhysKey::Enter),
     ("return", PhysKey::Enter),
     ("tab", PhysKey::Tab),
@@ -174,17 +176,17 @@ const NAMES: &[(&str, PhysKey)] = &[
     ("rightalt", PhysKey::RightAlt),
     ("leftsuper", PhysKey::LeftSuper),
     ("rightsuper", PhysKey::RightSuper),
-    ("minus", PhysKey::Us('-')),
-    ("equal", PhysKey::Us('=')),
-    ("bracketleft", PhysKey::Us('[')),
-    ("bracketright", PhysKey::Us(']')),
-    ("backslash", PhysKey::Us('\\')),
-    ("semicolon", PhysKey::Us(';')),
-    ("quote", PhysKey::Us('\'')),
-    ("backquote", PhysKey::Us('`')),
-    ("comma", PhysKey::Us(',')),
-    ("period", PhysKey::Us('.')),
-    ("slash", PhysKey::Us('/')),
+    ("minus", PhysKey::Char('-')),
+    ("equal", PhysKey::Char('=')),
+    ("bracketleft", PhysKey::Char('[')),
+    ("bracketright", PhysKey::Char(']')),
+    ("backslash", PhysKey::Char('\\')),
+    ("semicolon", PhysKey::Char(';')),
+    ("quote", PhysKey::Char('\'')),
+    ("backquote", PhysKey::Char('`')),
+    ("comma", PhysKey::Char(',')),
+    ("period", PhysKey::Char('.')),
+    ("slash", PhysKey::Char('/')),
 ];
 
 /// Modifier names that also work as a bare key, meaning either side.
@@ -269,7 +271,7 @@ impl PhysKey {
     fn from_char(c: char) -> Result<PhysKey, String> {
         if c.is_ascii() {
             if c.is_ascii_alphanumeric() || c == ' ' || US_PUNCT.contains(c) {
-                return Ok(PhysKey::Us(c.to_ascii_lowercase()));
+                return Ok(PhysKey::Char(c.to_ascii_lowercase()));
             }
             return Err(format!(
                 "unknown key `{c}` (keys are named by their unshifted US-layout \
@@ -277,7 +279,7 @@ impl PhysKey {
             ));
         }
         if c.is_alphanumeric() {
-            return Ok(PhysKey::Us(c.to_lowercase().next().unwrap_or(c)));
+            return Ok(PhysKey::Char(c.to_lowercase().next().unwrap_or(c)));
         }
         Err(format!("unknown key `{c}`"))
     }
@@ -285,8 +287,8 @@ impl PhysKey {
     /// Canonical name, parseable by [`parse_name`](Self::parse_name).
     pub fn name(self) -> String {
         match self {
-            PhysKey::Us(' ') => "space".into(),
-            PhysKey::Us(c) => c.to_string(),
+            PhysKey::Char(' ') => "space".into(),
+            PhysKey::Char(c) => c.to_string(),
             PhysKey::F(n) => format!("f{n}"),
             PhysKey::Kp(n) => format!("kp{n}"),
             PhysKey::Other(code) => format!("<key {code}>"),
@@ -406,7 +408,7 @@ fn parse_one(b: &[u8]) -> Parsed {
         if b[0] == 0x03 {
             return Parsed::Event(
                 TermEvent::Key(KeyEvent {
-                    key: PhysKey::Us('c'),
+                    key: PhysKey::Char('c'),
                     edge: Edge::Down,
                     mods: Mods::CTRL,
                 }),
@@ -529,8 +531,8 @@ mod tests {
         assert_eq!(
             decode(b"\x1b[119u\x1b[119;1:3u"),
             vec![
-                key(PhysKey::Us('w'), Edge::Down, Mods::NONE),
-                key(PhysKey::Us('w'), Edge::Up, Mods::NONE),
+                key(PhysKey::Char('w'), Edge::Down, Mods::NONE),
+                key(PhysKey::Char('w'), Edge::Up, Mods::NONE),
             ]
         );
     }
@@ -545,17 +547,17 @@ mod tests {
         // AZERTY: the key in the US "w" position types 'z'.
         assert_eq!(
             decode(b"\x1b[122::119u"),
-            vec![key(PhysKey::Us('w'), Edge::Down, Mods::NONE)]
+            vec![key(PhysKey::Char('w'), Edge::Down, Mods::NONE)]
         );
         // With shift: code, shifted key, base key.
         assert_eq!(
             decode(b"\x1b[122:90:119;2u"),
-            vec![key(PhysKey::Us('w'), Edge::Down, Mods::SHIFT)]
+            vec![key(PhysKey::Char('w'), Edge::Down, Mods::SHIFT)]
         );
         // Russian layout: 'ц' sits on the US "w" key.
         assert_eq!(
             decode("\x1b[1094::119;1:3u".as_bytes()),
-            vec![key(PhysKey::Us('w'), Edge::Up, Mods::NONE)]
+            vec![key(PhysKey::Char('w'), Edge::Up, Mods::NONE)]
         );
     }
 
@@ -583,13 +585,13 @@ mod tests {
             vec![
                 key(PhysKey::LeftShift, Edge::Down, Mods::SHIFT),
                 key(PhysKey::LeftShift, Edge::Up, Mods::NONE),
-                key(PhysKey::Us('c'), Edge::Down, Mods::CTRL),
+                key(PhysKey::Char('c'), Edge::Down, Mods::CTRL),
             ]
         );
         // Caps lock state doesn't leak into mods.
         assert_eq!(
             decode(b"\x1b[97;65u"),
-            vec![key(PhysKey::Us('a'), Edge::Down, Mods::NONE)]
+            vec![key(PhysKey::Char('a'), Edge::Down, Mods::NONE)]
         );
     }
 
@@ -610,7 +612,7 @@ mod tests {
         k.decode(b"20;1", t, &mut out);
         assert!(out.is_empty());
         k.decode(b":3u\x1b", t, &mut out);
-        assert_eq!(out, vec![key(PhysKey::Us('x'), Edge::Up, Mods::NONE)]);
+        assert_eq!(out, vec![key(PhysKey::Char('x'), Edge::Up, Mods::NONE)]);
         k.decode(b"[120u", t, &mut out);
         assert_eq!(out.len(), 2);
     }
@@ -624,14 +626,14 @@ mod tests {
         k.decode(b"", t + Duration::from_secs(1), &mut out);
         // Resynced: a following key decodes normally.
         k.decode(b"\x1b[120u", t + Duration::from_secs(1), &mut out);
-        assert!(out.contains(&key(PhysKey::Us('x'), Edge::Down, Mods::NONE)));
+        assert!(out.contains(&key(PhysKey::Char('x'), Edge::Down, Mods::NONE)));
     }
 
     #[test]
     fn raw_ctrl_c() {
         assert_eq!(
             decode(b"\x03"),
-            vec![key(PhysKey::Us('c'), Edge::Down, Mods::CTRL)]
+            vec![key(PhysKey::Char('c'), Edge::Down, Mods::CTRL)]
         );
     }
 
@@ -667,9 +669,9 @@ mod tests {
     #[test]
     fn names_round_trip() {
         let keys = [
-            PhysKey::Us('q'),
-            PhysKey::Us(' '),
-            PhysKey::Us('\\'),
+            PhysKey::Char('q'),
+            PhysKey::Char(' '),
+            PhysKey::Char('\\'),
             PhysKey::Enter,
             PhysKey::KpEnter,
             PhysKey::F(5),

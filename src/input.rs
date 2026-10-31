@@ -183,7 +183,7 @@ impl<B: PadButton> Keymap<B> {
     /// The command for a key event, if any. Modifiers are ignored, except
     /// that Ctrl+C always quits.
     pub fn command(&self, ev: &KeyEvent) -> Option<Command> {
-        if ev.key == PhysKey::Us('c') && ev.mods.contains(Mods::CTRL) {
+        if ev.key == PhysKey::Char('c') && ev.mods.contains(Mods::CTRL) {
             return Some(Command::Quit);
         }
         match self.get(ev.key) {
@@ -263,10 +263,10 @@ mod tests {
     fn state() -> InputState<NesButton> {
         let mut km = Keymap::default();
         km.bind(PhysKey::Right, Action::Button(NesButton::Right));
-        km.bind(PhysKey::Us('d'), Action::Button(NesButton::Right));
-        km.bind(PhysKey::Us('x'), Action::Button(NesButton::A));
-        km.bind(PhysKey::Us('z'), Action::Button(NesButton::B));
-        km.bind(PhysKey::Us('q'), Action::Command(Command::Quit));
+        km.bind(PhysKey::Char('d'), Action::Button(NesButton::Right));
+        km.bind(PhysKey::Char('x'), Action::Button(NesButton::A));
+        km.bind(PhysKey::Char('z'), Action::Button(NesButton::B));
+        km.bind(PhysKey::Char('q'), Action::Command(Command::Quit));
         InputState::new(km)
     }
 
@@ -286,9 +286,9 @@ mod tests {
     fn press_hold_release() {
         let mut s = state();
         s.apply(&ev(PhysKey::Right, Edge::Down));
-        s.apply(&ev(PhysKey::Us('x'), Edge::Down));
+        s.apply(&ev(PhysKey::Char('x'), Edge::Down));
         assert_eq!(shown(&mut s), "→ A");
-        s.apply(&ev(PhysKey::Us('x'), Edge::Up));
+        s.apply(&ev(PhysKey::Char('x'), Edge::Up));
         assert_eq!(shown(&mut s), "→");
         // Held with no further events: still held.
         assert_eq!(shown(&mut s), "→");
@@ -298,8 +298,8 @@ mod tests {
     fn two_keys_same_button() {
         let mut s = state();
         s.apply(&ev(PhysKey::Right, Edge::Down));
-        s.apply(&ev(PhysKey::Us('d'), Edge::Down));
-        s.apply(&ev(PhysKey::Us('d'), Edge::Up));
+        s.apply(&ev(PhysKey::Char('d'), Edge::Down));
+        s.apply(&ev(PhysKey::Char('d'), Edge::Up));
         assert_eq!(shown(&mut s), "→");
         s.apply(&ev(PhysKey::Right, Edge::Up));
         assert_eq!(shown(&mut s), "-");
@@ -308,8 +308,8 @@ mod tests {
     #[test]
     fn tap_within_one_frame_is_kept() {
         let mut s = state();
-        s.apply(&ev(PhysKey::Us('z'), Edge::Down));
-        s.apply(&ev(PhysKey::Us('z'), Edge::Up));
+        s.apply(&ev(PhysKey::Char('z'), Edge::Down));
+        s.apply(&ev(PhysKey::Char('z'), Edge::Up));
         assert_eq!(shown(&mut s), "B");
         assert_eq!(shown(&mut s), "-");
     }
@@ -330,19 +330,19 @@ mod tests {
             ..ev(key, Edge::Down)
         };
         assert_eq!(
-            s.command(&with(PhysKey::Us('q'), Mods::NONE)),
+            s.command(&with(PhysKey::Char('q'), Mods::NONE)),
             Some(Command::Quit)
         );
         assert_eq!(
-            s.command(&with(PhysKey::Us('q'), Mods::SHIFT)),
+            s.command(&with(PhysKey::Char('q'), Mods::SHIFT)),
             Some(Command::Quit)
         );
         assert_eq!(
-            s.command(&with(PhysKey::Us('c'), Mods::CTRL)),
+            s.command(&with(PhysKey::Char('c'), Mods::CTRL)),
             Some(Command::Quit)
         );
-        assert_eq!(s.command(&with(PhysKey::Us('c'), Mods::NONE)), None);
-        assert_eq!(s.command(&with(PhysKey::Us('x'), Mods::NONE)), None);
+        assert_eq!(s.command(&with(PhysKey::Char('c'), Mods::NONE)), None);
+        assert_eq!(s.command(&with(PhysKey::Char('x'), Mods::NONE)), None);
     }
 
     #[test]
