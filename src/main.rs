@@ -443,7 +443,7 @@ fn restore_terminal() {
 fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
     let (config, path) = input::config::Config::load(args.config.as_deref())?;
-    let keymap = config.keymap::<C::Button>().with_context(|| match &path {
+    let keymap = cores::keymap::<C::Button>(&config).with_context(|| match &path {
         Some(p) => format!("in config {}", p.display()),
         None => "in built-in bindings".into(),
     })?;

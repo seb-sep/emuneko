@@ -14,7 +14,6 @@ use tetanes_core::{
 };
 
 use super::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
-use crate::input::config::{Bind, Entry};
 use crate::input::{PadButton, PadState};
 
 /// Every button on an NES controller. Serde names are the config names.
@@ -32,7 +31,7 @@ pub enum NesButton {
 }
 
 impl PadButton for NesButton {
-    const ID: &'static str = "nes";
+    const CONSOLE: &'static str = "nes";
     const ALL: &'static [NesButton] = &[
         NesButton::Up,
         NesButton::Down,
@@ -81,10 +80,6 @@ impl PadButton for NesButton {
             NesButton::Select => &["backspace", "space", "shift"],
             NesButton::Start => &["enter", "kpenter"],
         }
-    }
-
-    fn section(bind: &Bind) -> &[Entry<Self>] {
-        &bind.nes
     }
 }
 

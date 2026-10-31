@@ -1,7 +1,7 @@
 //! Key events -> controller state and emulator commands.
 //!
-//! Each console has a rigid button enum (e.g. [`crate::cores::nes::NesButton`])
-//! implementing [`PadButton`]. The config deserializes straight into those
+//! Each console has a rigid button enum implementing [`PadButton`], defined
+//! next to its core; this module knows none of them. The config deserializes straight into those
 //! enums, and is resolved into a [`Keymap<B>`]: a runtime table from each
 //! physical key to exactly one [`Action<B>`] (a [`Command`] or a button).
 //!
@@ -22,7 +22,6 @@ pub mod config;
 pub mod keys;
 pub mod kitty;
 
-use config::{Bind, Entry};
 use keys::{Edge, KeyEvent, Mods, PhysKey};
 
 // --------------------------------------------------------------------------
@@ -34,8 +33,8 @@ use keys::{Edge, KeyEvent, Mods, PhysKey};
 pub trait PadButton:
     Copy + Eq + Ord + Hash + Debug + DeserializeOwned + Send + Sync + 'static
 {
-    /// Config section: `[bind.<ID>]`.
-    const ID: &'static str;
+    /// Console name, used for its config section `[bind.<CONSOLE>]`.
+    const CONSOLE: &'static str;
     /// Every button, in display order (at most 32).
     const ALL: &'static [Self];
 
@@ -45,8 +44,6 @@ pub trait PadButton:
     fn label(self) -> &'static str;
     /// Built-in key names.
     fn default_keys(self) -> &'static [&'static str];
-    /// This console's `[bind.<ID>]` entries.
-    fn section(bind: &Bind) -> &[Entry<Self>];
 
     fn from_name(name: &str) -> Option<Self> {
         let name = name.to_ascii_lowercase();
@@ -259,17 +256,69 @@ impl<B: PadButton> InputState<B> {
 // Tests
 // --------------------------------------------------------------------------
 
+/// A made-up console for tests, so this module needs no real core.
+#[cfg(test)]
+pub(crate) mod test_pad {
+    use super::PadButton;
+    use serde::Deserialize;
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Btn {
+        Up,
+        Right,
+        A,
+        B,
+        Select,
+    }
+
+    impl PadButton for Btn {
+        const CONSOLE: &'static str = "toy";
+        const ALL: &'static [Btn] = &[Btn::Up, Btn::Right, Btn::A, Btn::B, Btn::Select];
+
+        fn name(self) -> &'static str {
+            match self {
+                Btn::Up => "up",
+                Btn::Right => "right",
+                Btn::A => "a",
+                Btn::B => "b",
+                Btn::Select => "select",
+            }
+        }
+
+        fn label(self) -> &'static str {
+            match self {
+                Btn::Up => "↑",
+                Btn::Right => "→",
+                Btn::A => "A",
+                Btn::B => "B",
+                Btn::Select => "Sel",
+            }
+        }
+
+        fn default_keys(self) -> &'static [&'static str] {
+            match self {
+                Btn::Up => &["up", "w"],
+                Btn::Right => &["right", "d"],
+                Btn::A => &["x", "k"],
+                Btn::B => &["z", "j"],
+                Btn::Select => &["backspace", "space", "shift"],
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_pad::Btn;
     use super::*;
-    use crate::cores::nes::NesButton;
 
-    fn state() -> InputState<NesButton> {
+    fn state() -> InputState<Btn> {
         let mut km = Keymap::default();
-        km.bind(PhysKey::Right, Action::Button(NesButton::Right));
-        km.bind(PhysKey::Char('d'), Action::Button(NesButton::Right));
-        km.bind(PhysKey::Char('x'), Action::Button(NesButton::A));
-        km.bind(PhysKey::Char('z'), Action::Button(NesButton::B));
+        km.bind(PhysKey::Right, Action::Button(Btn::Right));
+        km.bind(PhysKey::Char('d'), Action::Button(Btn::Right));
+        km.bind(PhysKey::Char('x'), Action::Button(Btn::A));
+        km.bind(PhysKey::Char('z'), Action::Button(Btn::B));
         km.bind(PhysKey::Char('q'), Action::Command(Command::Quit));
         InputState::new(km)
     }
@@ -282,7 +331,7 @@ mod tests {
         }
     }
 
-    fn shown(s: &mut InputState<NesButton>) -> String {
+    fn shown(s: &mut InputState<Btn>) -> String {
         s.sample().display()
     }
 

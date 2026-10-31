@@ -7,7 +7,8 @@
 
 use anyhow::Result;
 
-use crate::input::{PadButton, PadState};
+use crate::input::config::Config;
+use crate::input::{Keymap, PadButton, PadState};
 
 pub mod frame;
 pub mod nes;
@@ -15,6 +16,43 @@ pub mod samples;
 
 pub use frame::{BYTES_PER_PIXEL, Frame, Rect};
 pub use samples::{AudioFormat, Channels, Samples};
+
+// --------------------------------------------------------------------------
+// Console registry
+// --------------------------------------------------------------------------
+
+/// A console the config knows about: its `[bind.<name>]` section is
+/// accepted and checked even when another console is running.
+pub struct Console {
+    pub name: &'static str,
+    check: fn(&Config) -> Result<()>,
+}
+
+impl Console {
+    const fn of<B: PadButton>() -> Console {
+        fn check<B: PadButton>(cfg: &Config) -> Result<()> {
+            cfg.keymap::<B>().map(drop)
+        }
+        Console {
+            name: B::CONSOLE,
+            check: check::<B>,
+        }
+    }
+}
+
+/// Every console. Adding one here is all the config needs.
+pub const CONSOLES: &[Console] = &[Console::of::<nes::NesButton>()];
+
+/// Resolve `cfg` for console `B`, after rejecting unknown `[bind.*]`
+/// sections and checking every known console's bindings.
+pub fn keymap<B: PadButton>(cfg: &Config) -> Result<Keymap<B>> {
+    let names: Vec<&str> = CONSOLES.iter().map(|c| c.name).collect();
+    cfg.check_consoles(&names)?;
+    for c in CONSOLES {
+        (c.check)(cfg)?;
+    }
+    cfg.keymap::<B>()
+}
 
 // --------------------------------------------------------------------------
 // The core trait
@@ -68,4 +106,73 @@ pub fn visible<'a>(frame: Frame<'a>, spec: &VideoSpec, full: bool) -> Frame<'a> 
         return frame;
     }
     frame.crop(spec.visible).unwrap_or(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::keys::PhysKey;
+    use crate::input::{Action, Command};
+    use nes::NesButton;
+
+    fn nes(toml: &str) -> Result<Keymap<NesButton>> {
+        keymap(&Config::parse(toml)?)
+    }
+
+    fn err(toml: &str) -> String {
+        format!("{:#}", nes(toml).unwrap_err())
+    }
+
+    #[test]
+    fn defaults_are_valid() {
+        for c in CONSOLES {
+            (c.check)(&Config::default()).unwrap();
+        }
+    }
+
+    #[test]
+    fn example_file_is_defaults() {
+        let text = include_str!("../../config.example.toml");
+        assert_eq!(nes(text).unwrap(), nes("").unwrap());
+        let cfg = Config::parse(text).unwrap();
+        for c in CONSOLES {
+            assert!(text.contains(&format!("[bind.{}]", c.name)), "{}", c.name);
+            (c.check)(&cfg).unwrap();
+        }
+    }
+
+    #[test]
+    fn nes_section() {
+        let km = nes("[commands]\npause = \"x\"\n[bind.nes]\nstart = \"p\"\n").unwrap();
+        assert_eq!(
+            km.get(PhysKey::Char('x')),
+            Some(Action::Command(Command::Pause))
+        );
+        assert_eq!(
+            km.get(PhysKey::Char('p')),
+            Some(Action::Button(NesButton::Start))
+        );
+        assert_eq!(
+            km.get(PhysKey::Char('k')),
+            Some(Action::Button(NesButton::A))
+        );
+    }
+
+    #[test]
+    fn unknown_console() {
+        let e = err("[commands]\n[bind.snes]\na = \"x\"\n");
+        assert!(
+            e.contains("unknown console `snes`") && e.contains("line 2") && e.contains("`nes`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn bad_nes_button() {
+        let e = err("[bind.nes]\njump = \"x\"\n");
+        assert!(
+            e.contains("line 2") && e.contains("unknown variant `jump`, expected one of `up`"),
+            "{e}"
+        );
+    }
 }

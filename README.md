@@ -15,16 +15,17 @@ this crate is only the terminal frontend (video + input + audio output + frame p
 ## Layout
 
 Each layer has its own folder. `graphics/` and `audio/` see only the data types
-in `cores/` (`Frame`, `Samples`) and never each other. `cores/` and `input/`
-share the `PadButton`/`PadState` types, and `input/config.rs` names the NES
-buttons for the `[nes]` bindings table.
+in `cores/` (`Frame`, `Samples`) and never each other. `input/` knows no
+consoles: it defines the `PadButton` trait and `PadState`, and each core
+brings its own button enum. The list of known consoles lives in
+`cores/mod.rs` (`CONSOLES`).
 
 ```
 src/
 ├── main.rs            CLI, run loop and --dump, generic over any Core
 ├── term.rs            raw mode, alternate screen, window size, startup probe
 ├── cores/
-│   ├── mod.rs         Core trait, VideoSpec, FrameOutput
+│   ├── mod.rs         Core trait, VideoSpec, FrameOutput, console registry
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
 │   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
 │   └── nes.rs         TetanesCore and NesButton
@@ -41,7 +42,7 @@ src/
     ├── mod.rs         Command, Keymap, PadState, per-frame sampling
     ├── keys.rs        PhysKey, Mods, KeyEvent, KeyboardProtocol trait
     ├── kitty.rs       kitty keyboard protocol decoder
-    └── config.rs      ~/.emuneko/config.toml
+    └── config.rs      ~/.emuneko/config.toml, generic over PadButton
 ```
 
 ## Cores
@@ -142,13 +143,18 @@ character (`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`,
 command or button replaces its defaults, and keys you assign are removed from
 the defaults you didn't touch.
 
-Each console has a fixed button enum (`NesButton` in `src/cores/nes.rs`), and its
-`[bind.<console>]` section deserializes straight into it, as `[commands]`
-does into `Command`. An unknown console, button or command is a serde error
-with its line number. The file is then resolved into a key → action table,
-and every key must be bound at most once across `[commands]` and the pad; a
-duplicate is an error naming both lines. Every console's section is checked,
-not just the running one's. Ctrl-C always quits.
+Each console has a fixed button enum implementing `PadButton` (`NesButton` in
+`src/cores/nes.rs`, whose `CONSOLE` is `"nes"`), and its `[bind.<console>]`
+section deserializes straight into it, as `[commands]` does into `Command`.
+`src/input/config.rs` is generic: `Config::keymap::<B>()` parses only `B`'s
+section. An unknown button or command is a serde error with its line number.
+The file is then resolved into a key → action table, and every key must be
+bound at most once across `[commands]` and the pad; a duplicate is an error
+naming both lines. `cores::keymap` checks the section of every console in
+`cores::CONSOLES`, not just the running one's, and rejects unknown section
+names (with their line). Adding a console means adding its enum and one
+`Console::of::<B>()` line there; nothing under `src/input/` changes. Ctrl-C
+always quits.
 
 ## Usage
 
