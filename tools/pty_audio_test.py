@@ -7,7 +7,7 @@ Defaults to `--volume 0` (real output stream and audio-driven pacing, but
 silent) so long runs don't play sound; pass `--volume 1` to hear it."""
 import os, pty, re, select, struct, sys, time, fcntl, termios, statistics
 
-BIN = "./target/release/emuterm"
+BIN = "./target/release/emuneko"
 STATUS = re.compile(r"\| (audio (\S+) q=\s*(\d+)ms(?: xrun=(\d+))?|muted|no audio|audio lost) \|\s+([\d.]+) emu fps")
 
 argv = sys.argv[1:]

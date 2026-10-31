@@ -9,7 +9,7 @@ import base64, mmap, os, pty, re, select, signal, struct, sys, time, zlib, fcntl
 import _posixshmem
 
 ROM = sys.argv[1]
-BIN = "./target/release/emuterm"
+BIN = "./target/release/emuneko"
 STATUS = re.compile(r"input: ([^|]+?) \| pad: .*?\| +([\d.]+) MB/s \| +(\d+) B/frame \| (kitty/\w+ \d+x \d+x\d+[^|]*|halfblock[^|]*)\|")
 COLS, ROWS = 220, 61
 
