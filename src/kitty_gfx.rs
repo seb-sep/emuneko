@@ -37,13 +37,13 @@ use std::{
         Mutex,
         atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use flate2::{Compression, write::ZlibEncoder};
 
 use crate::render::{Renderer, Source, Stats};
+use crate::term::{self, Replies};
 
 /// Max base64 payload bytes per escape code (protocol limit).
 pub const CHUNK: usize = 4096;
@@ -161,23 +161,14 @@ fn shm_track(name: CString) -> usize {
 }
 
 // --------------------------------------------------------------------------
-// Terminal geometry + capability probe
+// Capability probe (graphics part; sent by `term::Terminal::probe`)
 // --------------------------------------------------------------------------
 
-/// (cols, rows, xpixel, ypixel) from TIOCGWINSZ on stdout.
-pub fn winsize() -> Option<(u16, u16, u16, u16)> {
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
-    ok.then_some((ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel))
-}
+const QID_DIRECT: u32 = 0x4e45_5101;
+const QID_SHM: u32 = 0x4e45_5102;
 
-/// Cell size in pixels from TIOCGWINSZ, if the terminal reports pixels.
-fn winsize_cell_px() -> Option<(f64, f64)> {
-    let (c, r, xp, yp) = winsize()?;
-    (c > 0 && r > 0 && xp > 0 && yp > 0).then(|| (xp as f64 / c as f64, yp as f64 / r as f64))
-}
-
-#[derive(Debug, Default, Clone, Copy)]
+/// What the startup probe found out about kitty graphics.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Probe {
     /// Terminal answered the graphics query (direct transmission works).
     pub graphics: bool,
@@ -185,179 +176,58 @@ pub struct Probe {
     pub shm: bool,
     /// Cell size from `CSI 16 t`, if asked and answered.
     pub cell_px: Option<(u16, u16)>,
-    /// Got the DA1 sentinel (so the absence of other answers is meaningful).
-    pub da1: bool,
 }
 
-const QID_DIRECT: u32 = 0x4e45_5101;
-const QID_SHM: u32 = 0x4e45_5102;
-
-/// Ask the terminal whether it speaks the kitty graphics protocol (and
-/// whether it can read our shared memory), followed by a DA1 sentinel. Reads
-/// the replies straight from the tty, byte by byte, stopping right after the
-/// DA1 answer so nothing that comes later (e.g. the reply to crossterm's
-/// keyboard query, or a key press) is swallowed. Must be called in raw mode,
-/// before crossterm starts reading input.
-pub fn probe(test_shm: bool, timeout: Duration) -> io::Result<Probe> {
-    let mut q = format!("\x1b_Gi={QID_DIRECT},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
-    let mut shm_obj = None;
-    if test_shm {
-        let name = CString::new(format!("/nesk{:x}.q", std::process::id())).unwrap();
-        if shm_write(&name, &[0, 0, 0]).is_ok() {
-            q += &format!(
-                "\x1b_Gi={QID_SHM},s=1,v=1,a=q,t=s,f=24;{}\x1b\\",
-                B64.encode(name.as_bytes())
-            );
-            shm_obj = Some(name);
-        }
-    }
-    let ask_cell = winsize_cell_px().is_none();
-    if ask_cell {
-        q += "\x1b[16t";
-    }
-    q += "\x1b[c";
-    let mut out = io::stdout();
-    out.write_all(q.as_bytes())?;
-    out.flush()?;
-
-    let tty = TtyIn::open()?;
-    let mut buf = Vec::with_capacity(256);
-    let deadline = Instant::now() + timeout;
-    let mut res = Probe::default();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        match tty.read_byte(left)? {
-            Some(b) => buf.push(b),
-            None => break,
-        }
-        if buf.last() == Some(&b'c') && parse_replies(&buf, &mut res) {
-            break;
-        }
-    }
-    parse_replies(&buf, &mut res);
-    if let Some(name) = shm_obj {
-        // The terminal unlinks it after reading; if it didn't, we do.
-        unsafe { libc::shm_unlink(name.as_ptr()) };
-    }
-    Ok(res)
+/// The graphics queries to include in the startup probe: a 1x1 direct
+/// image, optionally a 1x1 shm image, and `CSI 16 t` if TIOCGWINSZ doesn't
+/// report pixels. Call [`GfxQuery::finish`] with the replies.
+pub struct GfxQuery {
+    pub text: String,
+    shm_obj: Option<CString>,
 }
 
-/// Parse graphics / CSI 16 t / DA1 replies in `buf`. Returns true once the
-/// DA1 reply (`CSI ? ... c`) has been seen.
-fn parse_replies(buf: &[u8], res: &mut Probe) -> bool {
-    let mut i = 0;
-    while i + 1 < buf.len() {
-        if buf[i] != 0x1b {
-            i += 1;
-            continue;
-        }
-        match buf[i + 1] {
-            b'_' => {
-                // APC: ESC _ G <keys> ; <msg> ESC \
-                let body = &buf[i + 2..];
-                let Some(end) = body.windows(2).position(|w| w == b"\x1b\\") else {
-                    return false;
-                };
-                let s = String::from_utf8_lossy(&body[..end]);
-                if let Some(rest) = s.strip_prefix('G') {
-                    let (keys, msg) = rest.split_once(';').unwrap_or((rest, ""));
-                    let id = keys
-                        .split(',')
-                        .find_map(|kv| kv.strip_prefix("i="))
-                        .and_then(|v| v.parse::<u32>().ok());
-                    let ok = msg == "OK";
-                    match id {
-                        Some(QID_DIRECT) => res.graphics = true,
-                        Some(QID_SHM) => res.shm = ok,
-                        _ => {}
-                    }
-                }
-                i += 2 + end + 2;
+impl GfxQuery {
+    pub fn new(test_shm: bool) -> Self {
+        let mut text = format!("\x1b_Gi={QID_DIRECT},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        let mut shm_obj = None;
+        if test_shm {
+            let name = CString::new(format!("/nesk{:x}.q", std::process::id())).unwrap();
+            if shm_write(&name, &[0, 0, 0]).is_ok() {
+                text += &format!(
+                    "\x1b_Gi={QID_SHM},s=1,v=1,a=q,t=s,f=24;{}\x1b\\",
+                    B64.encode(name.as_bytes())
+                );
+                shm_obj = Some(name);
             }
-            b'[' => {
-                let body = &buf[i + 2..];
-                let Some(end) = body.iter().position(|b| (0x40..=0x7e).contains(b)) else {
-                    return false;
-                };
-                let params = String::from_utf8_lossy(&body[..end]);
-                match body[end] {
-                    b'c' if params.starts_with('?') => {
-                        res.da1 = true;
-                        return true;
-                    }
-                    b't' => {
-                        // CSI 6 ; height ; width t
-                        let p: Vec<&str> = params.split(';').collect();
-                        if p.len() == 3
-                            && p[0] == "6"
-                            && let (Ok(h), Ok(w)) = (p[1].parse::<u16>(), p[2].parse::<u16>())
-                            && w > 0
-                            && h > 0
-                        {
-                            res.cell_px = Some((w, h));
-                        }
-                    }
-                    _ => {}
-                }
-                i += 2 + end + 1;
-            }
-            _ => i += 1,
         }
-    }
-    false
-}
-
-/// The tty input side, as crossterm picks it (stdin if it's a tty, else /dev/tty).
-struct TtyIn {
-    fd: libc::c_int,
-    owned: bool,
-}
-
-impl TtyIn {
-    fn open() -> io::Result<Self> {
-        if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
-            return Ok(Self {
-                fd: libc::STDIN_FILENO,
-                owned: false,
-            });
+        if term::cell_px().is_none() {
+            text += "\x1b[16t";
         }
-        let fd = unsafe { libc::open(c"/dev/tty".as_ptr(), libc::O_RDONLY) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { fd, owned: true })
+        Self { text, shm_obj }
     }
 
-    fn read_byte(&self, timeout: Duration) -> io::Result<Option<u8>> {
-        let mut pfd = libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = timeout.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
-        let n = unsafe { libc::poll(&mut pfd, 1, ms) };
-        if n < 0 {
-            let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::Interrupted {
-                Ok(Some(0))
-            } else {
-                Err(e)
-            };
+    pub fn finish(self, r: &Replies) -> Probe {
+        if let Some(name) = &self.shm_obj {
+            // The terminal unlinks it after reading; if it didn't, we do.
+            unsafe { libc::shm_unlink(name.as_ptr()) };
         }
-        if n == 0 {
-            return Ok(None);
-        }
-        let mut b = 0u8;
-        let r = unsafe { libc::read(self.fd, (&mut b as *mut u8).cast(), 1) };
-        if r == 1 { Ok(Some(b)) } else { Ok(None) }
+        interpret(r)
     }
 }
 
-impl Drop for TtyIn {
-    fn drop(&mut self) {
-        if self.owned {
-            unsafe { libc::close(self.fd) };
+fn interpret(r: &Replies) -> Probe {
+    let mut p = Probe {
+        cell_px: r.cell_px,
+        ..Probe::default()
+    };
+    for (id, msg) in &r.graphics {
+        match *id {
+            QID_DIRECT => p.graphics = true,
+            QID_SHM => p.shm = msg == "OK",
+            _ => {}
         }
     }
+    p
 }
 
 // --------------------------------------------------------------------------
@@ -458,7 +328,7 @@ impl KittyGfx {
 
     fn cell_px(&self) -> (f64, f64) {
         if self.live
-            && let Some(px) = winsize_cell_px()
+            && let Some(px) = term::cell_px()
         {
             return px;
         }
@@ -702,21 +572,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_probe_replies() {
-        let mut p = Probe::default();
-        let buf = format!(
-            "\x1b_Gi={QID_DIRECT};OK\x1b\\\x1b_Gi={QID_SHM};EBADF:nope\x1b\\\x1b[6;16;8t\x1b[?62;22c"
-        );
-        assert!(parse_replies(buf.as_bytes(), &mut p));
-        assert!(p.graphics && !p.shm && p.da1);
+    fn interpret_probe_replies() {
+        let r = Replies {
+            graphics: vec![(QID_DIRECT, "OK".into()), (QID_SHM, "EBADF:nope".into())],
+            cell_px: Some((8, 16)),
+            kbd_flags: Some(0),
+            da1: true,
+        };
+        let p = interpret(&r);
+        assert!(p.graphics && !p.shm);
         assert_eq!(p.cell_px, Some((8, 16)));
-
-        let mut p = Probe::default();
-        assert!(parse_replies(b"\x1b[?62;22c", &mut p));
-        assert!(!p.graphics);
-        // Incomplete: no DA1 yet.
-        let mut p = Probe::default();
-        assert!(!parse_replies(b"\x1b_Gi=1;OK\x1b\\\x1b[?6", &mut p));
+        assert_eq!(interpret(&Replies::default()), Probe::default());
     }
 
     #[test]

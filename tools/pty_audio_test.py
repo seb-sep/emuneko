@@ -20,18 +20,22 @@ if not any(a.startswith("--volume") or a == "--mute" for a in extra):
 
 pid, fd = pty.fork()
 if pid == 0:
-    os.execv(BIN, [BIN, ROM, "--input", "legacy", *extra])
+    os.execv(BIN, [BIN, ROM, *extra])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 61, 240, 0, 0))
 buf = b""
+answered = 0
 
 def pump(secs):
-    global buf
+    global buf, answered
     end = time.time() + secs
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.005)
         if r:
             try: buf += os.read(fd, 1 << 20)
             except OSError: return
+        # Startup probe: claim the kitty keyboard protocol, ignore graphics (-> half-block).
+        if buf.count(b"\x1b[c") > answered:
+            os.write(fd, b"\x1b[?0u\x1b[?62;22c"); answered += 1
 
 def last():
     m = STATUS.findall(buf[-30000:].decode("utf-8", "replace"))
@@ -66,17 +70,17 @@ if audio:
     check("queue stays in band", min(qs) >= 10 and max(qs) <= 60)
     check("queue doesn't drift", abs(a - b) < 5, f"{b - a:+.1f} ms")
     # Pause: callback plays silence and the queue must stay put.
-    os.write(fd, b"p"); pump(0.4); q1 = last(); pump(0.6); q2 = last()
+    os.write(fd, b"\x1b[112u"); pump(0.4); q1 = last(); pump(0.6); q2 = last()
     check("paused: queue frozen", q1 and q2 and q1[2] == q2[2], f"{q1 and q1[2]} -> {q2 and q2[2]} ms")
-    os.write(fd, b"p"); pump(1.2); s = last()
+    os.write(fd, b"\x1b[112u"); pump(1.2); s = last()
     check("unpaused: fps back", s and float(s[4]) > 55, s and s[4])
     x0 = int(s[3] or 0) if s else 0
-    os.write(fd, b"r"); pump(0.8); s = last()
+    os.write(fd, b"\x1b[114u"); pump(0.8); s = last()
     check("after reset: queue back near target", s and s[2] and 10 <= int(s[2]) <= 60, s and s[0])
     check("reset gap not counted as xrun", s and int(s[3] or 0) == x0, f"{x0} -> {s and s[3]}")
     check("no xruns in steady state", samples[-1][3] == 0, str(samples[-1][3]))
 
-os.write(fd, b"q"); pump(0.3)
+os.write(fd, b"\x1b[113u"); pump(0.3)
 _, st = os.waitpid(pid, 0)
 check("exit code 0", os.waitstatus_to_exitcode(st) == 0)
 print("FAILURES:", fails); sys.exit(1 if fails else 0)
