@@ -1,5 +1,6 @@
 mod audio;
 mod input;
+mod kitty_gfx;
 mod render;
 
 use std::{
@@ -20,7 +21,8 @@ use tetanes_core::{prelude::*, video::VideoFilter};
 
 use crate::audio::{Audio, Pacer, WavDump};
 use crate::input::{Button, InputBackend, KittyInput, LegacyInput, LegacyTiming};
-use crate::render::{HalfBlock, Source, Stats};
+use crate::kitty_gfx::{KittyGfx, Transmit};
+use crate::render::{HalfBlock, Renderer, Source, Stats};
 
 const NES_W: usize = 256;
 const NES_H: usize = 240;
@@ -32,6 +34,20 @@ enum InputMode {
     Auto,
     Kitty,
     Legacy,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum RendererMode {
+    Auto,
+    Halfblock,
+    Kitty,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum TransmitMode {
+    Auto,
+    Shm,
+    Direct,
 }
 
 #[derive(Parser, Debug)]
@@ -75,6 +91,23 @@ struct Args {
     #[arg(long, value_name = "MS")]
     legacy_repeat_ms: Option<u64>,
 
+    /// Video backend. `auto` uses the kitty graphics protocol if the terminal
+    /// answers its query, else half-block characters.
+    #[arg(long, value_enum, default_value_t = RendererMode::Auto)]
+    renderer: RendererMode,
+
+    /// Kitty graphics: how pixels reach the terminal. `shm` = POSIX shared
+    /// memory (local only), `direct` = zlib+base64 inline (works over SSH),
+    /// `auto` = shm if the terminal can read our test object.
+    #[arg(long, value_enum, default_value_t = TransmitMode::Auto)]
+    kitty_transmit: TransmitMode,
+
+    /// Kitty graphics: pre-upscale frames by this integer factor before
+    /// sending (kitty scales with linear filtering, so this keeps pixels
+    /// sharp). Default: auto (up to 4x with shm, 1x with direct).
+    #[arg(long, value_name = "N")]
+    kitty_upscale: Option<u32>,
+
     /// Headless: run N frames, print the final frame as ANSI to stdout, print
     /// bandwidth stats to stderr, and exit. Useful for screenshots/benchmarks.
     #[arg(long, value_name = "N")]
@@ -105,6 +138,9 @@ struct Args {
     /// Headless: also write the --dump run's audio to a 16-bit mono WAV at 48 kHz.
     #[arg(long, value_name = "PATH", requires = "dump")]
     dump_wav: Option<PathBuf>,
+    /// With --dump: also write the final frame (cropped, 1:1) as a PNG.
+    #[arg(long, value_name = "PATH")]
+    dump_png: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -190,6 +226,14 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         .dump_wav
         .as_ref()
         .map(|_| WavDump::new(tetanes_core::apu::Apu::DEFAULT_SAMPLE_RATE as u32));
+    // `--renderer kitty` in dump mode: also measure what the kitty renderer
+    // would send in direct mode (the dump itself stays half-block ANSI).
+    let mut kitty = (args.renderer == RendererMode::Kitty)
+        .then(|| KittyGfx::offline(args.integer_scale, args.kitty_upscale, (8, 16)));
+    if let Some(k) = &mut kitty {
+        k.layout(cols, rows, NES_W, h);
+    }
+    let (mut k_bytes, mut k_sent, mut k_time) = (0usize, 0u32, Duration::ZERO);
     for f in 0..frames {
         apply_buttons(deck, |b| {
             holds
@@ -214,6 +258,12 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         render_time += t.elapsed();
         diff_total += s.bytes;
         last = s;
+        if let Some(k) = &mut kitty {
+            let t = Instant::now();
+            k_bytes += k.render(&src, args.no_diff).bytes;
+            k_time += t.elapsed();
+            k_sent += u32::from(k.last_sent());
+        }
         // Measure what a full redraw would have cost without disturbing diff state.
         let mut hb_full = HalfBlock::new(args.integer_scale);
         hb_full.layout(cols, rows, NES_W, h);
@@ -257,7 +307,56 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
     if let (Some(w), Some(path)) = (&wav, &args.dump_wav) {
         eprintln!("{}", w.write(path)?);
     }
+    if let Some(k) = &kitty {
+        let (pw, ph) = k.pixel_size();
+        let (ic, ir) = Renderer::image_cells(k);
+        eprintln!(
+            "kitty direct (zlib+base64), {pw}x{ph} px over {ic}x{ir} cells (8x16 px cells):\n  \
+             sent {k_sent}/{frames} frames (rest unchanged) | avg {:.0} B/frame overall, {:.0} B per sent frame \
+             => {:.2} MB/s @ 60 fps | encode {:.3} ms/sent frame\n  \
+             shm would move {} B/sent frame through shared memory (+ ~130 B escape on the tty)",
+            k_bytes as f64 / n,
+            k_bytes as f64 / f64::from(k_sent.max(1)),
+            k_bytes as f64 / n * 60.0 / 1e6,
+            k_time.as_secs_f64() * 1e3 / f64::from(k_sent.max(1)),
+            pw * ph * 3,
+        );
+    }
+    if let Some(path) = &args.dump_png {
+        write_png(path, &src, NES_W, h)?;
+    }
     Ok(())
+}
+
+/// Write the source rectangle as an 8-bit RGB PNG (no external encoder needed).
+fn write_png(path: &std::path::Path, src: &Source<'_>, w: usize, h: usize) -> Result<()> {
+    use flate2::{Compression, Crc, write::ZlibEncoder};
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    for y in 0..h {
+        raw.push(0); // filter: none
+        let row = (src.y0 + y) * src.stride_px + src.x0;
+        for px in src.rgba[row * 4..(row + w) * 4].chunks_exact(4) {
+            raw.extend_from_slice(&px[..3]);
+        }
+    }
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::best());
+    z.write_all(&raw)?;
+    let idat = z.finish()?;
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit, RGB
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (ty, data) in [(b"IHDR", &ihdr), (b"IDAT", &idat), (b"IEND", &Vec::new())] {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut crc = Crc::new();
+        crc.update(ty);
+        crc.update(data);
+        png.extend_from_slice(ty);
+        png.extend_from_slice(data);
+        png.extend_from_slice(&crc.sum().to_be_bytes());
+    }
+    std::fs::write(path, png).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Convert a full-redraw byte stream (which positions each row with CSI H)
@@ -328,12 +427,17 @@ fn linearize(stream: &[u8], rows: usize) -> Vec<u8> {
 
 struct TermGuard {
     kitty: bool,
+    /// Set when using kitty graphics.
+    gfx: Option<GfxChoice>,
 }
 
 impl TermGuard {
     /// Enter raw mode + alternate screen and decide which input backend to use.
-    fn enter(mode: InputMode) -> Result<Self> {
+    fn enter(mode: InputMode, renderer: RendererMode, transmit: TransmitMode) -> Result<Self> {
         terminal::enable_raw_mode()?;
+        // Graphics probe first: it reads its own replies (up to the DA1
+        // sentinel) before crossterm's keyboard query below starts reading.
+        let gfx = detect_graphics(renderer, transmit)?;
         let mut out = io::stdout();
         execute!(
             out,
@@ -364,8 +468,28 @@ impl TermGuard {
                 )
             )?;
         }
-        Ok(Self { kitty })
+        Ok(Self { kitty, gfx })
     }
+}
+
+/// Kitty graphics transmission mode + cell size from `CSI 16 t` (if asked).
+type GfxChoice = (Transmit, Option<(u16, u16)>);
+
+fn detect_graphics(renderer: RendererMode, transmit: TransmitMode) -> Result<Option<GfxChoice>> {
+    if renderer == RendererMode::Halfblock {
+        return Ok(None);
+    }
+    let probe = kitty_gfx::probe(transmit == TransmitMode::Auto, Duration::from_millis(1000))?;
+    if renderer == RendererMode::Auto && !probe.graphics {
+        return Ok(None);
+    }
+    let t = match transmit {
+        TransmitMode::Shm => Transmit::Shm,
+        TransmitMode::Direct => Transmit::Direct,
+        TransmitMode::Auto if probe.shm => Transmit::Shm,
+        TransmitMode::Auto => Transmit::Direct,
+    };
+    Ok(Some((t, probe.cell_px)))
 }
 
 impl Drop for TermGuard {
@@ -376,6 +500,8 @@ impl Drop for TermGuard {
 
 fn restore_terminal(kitty: bool) {
     let mut out = io::stdout();
+    // Delete our kitty image (if any) and unlink pending shm objects.
+    let _ = out.write_all(&kitty_gfx::shutdown());
     if kitty {
         let _ = execute!(out, crossterm::event::PopKeyboardEnhancementFlags);
     }
@@ -407,7 +533,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         None => deck.set_headless_mode(HeadlessMode::NO_AUDIO),
     }
 
-    let guard = TermGuard::enter(args.input)?;
+    let guard = TermGuard::enter(args.input, args.renderer, args.kitty_transmit)?;
     let kitty = guard.kitty;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -416,7 +542,15 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
     }));
 
     let (y0, h) = crop_rect(args);
-    let mut hb = HalfBlock::new(args.integer_scale);
+    let mut hb: Box<dyn Renderer> = match guard.gfx {
+        Some((t, cell_px)) => Box::new(KittyGfx::new(
+            t,
+            args.integer_scale,
+            args.kitty_upscale,
+            cell_px,
+        )),
+        None => Box::new(HalfBlock::new(args.integer_scale)),
+    };
     let mut input: Box<dyn InputBackend> = if kitty {
         Box::new(KittyInput::default())
     } else {
@@ -519,19 +653,18 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
             let t = Instant::now();
             let last = hb.render(&src, args.no_diff);
             win_render += t.elapsed();
-            stdout.write_all(&hb.out)?;
+            stdout.write_all(hb.out())?;
             win_bytes += last.bytes;
             win_drawn += 1;
 
             if show_stats {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
-                    " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {}/{} cells | render {render_ms:.2} ms | {iw}x{ih}{}",
+                    " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
                     input.held(Instant::now()).display(),
                     pacer.label(),
                     last.bytes,
-                    last.cells_changed,
-                    last.cells_total,
+                    hb.detail(&last),
                     if paused { " | PAUSED" } else { "" },
                 );
                 let line: String = line.chars().take(tc as usize).collect();

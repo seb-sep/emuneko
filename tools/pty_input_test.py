@@ -13,9 +13,9 @@ class Term:
     def __init__(self, args, kitty_answer):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.execv(BIN, [BIN, ROM, *args])
+            os.execv(BIN, [BIN, ROM, "--volume", "0", *args])  # real audio stream, silent
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 61, 220, 0, 0))
-        self.buf = b""; self.kitty_answer = kitty_answer; self.answered = False
+        self.buf = b""; self.kitty_answer = kitty_answer; self.answered = 0
     def pump(self, secs):
         end = time.time() + secs
         while time.time() < end:
@@ -23,8 +23,11 @@ class Term:
             if r:
                 try: self.buf += os.read(self.fd, 1 << 20)
                 except OSError: return
-            if self.kitty_answer and not self.answered and b"\x1b[?u" in self.buf:
-                os.write(self.fd, b"\x1b[?0u\x1b[?62;22c"); self.answered = True
+            # Answer each DA1 query (the graphics probe's and crossterm's), plus
+            # the kitty keyboard query that precedes crossterm's.
+            while self.kitty_answer and self.buf.count(b"\x1b[c") > self.answered:
+                kbd = self.buf.split(b"\x1b[c")[self.answered].endswith(b"\x1b[?u")
+                os.write(self.fd, (b"\x1b[?0u" if kbd else b"") + b"\x1b[?62;22c"); self.answered += 1
     def send(self, b): os.write(self.fd, b)
     def status(self):
         m = PAD.findall(self.buf[-20000:].decode("utf-8", "replace"))
@@ -58,7 +61,7 @@ t.send(b"\x1b[113u"); code = t.finish()
 check("exit code", code, 0); check("popped flags on exit", b"\x1b[<1u" in t.buf, True)
 
 print("== legacy: terminal ignores the query ==")
-t = Term([], kitty_answer=False); t.pump(2.5)
+t = Term([], kitty_answer=False); t.pump(3.5)  # graphics probe 1s + keyboard query 2s timeouts
 label = t.status()[0]; print("  backend:", label)
 check("backend is legacy", (label or "").startswith("legacy"), True)
 init_ms, rep_ms = map(int, re.findall(r"(\d+)/(\d+)ms", label)[0])

@@ -1,7 +1,9 @@
 # nes-halfblock
 
 A proof-of-concept NES emulator frontend that renders directly in the terminal
-with Unicode half-block characters, with audio via `cpal`.
+with Unicode half-block characters, or with real pixels via the
+[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
+when the terminal supports it, with audio via `cpal`.
 
 Emulation is done by [`tetanes-core`](https://crates.io/crates/tetanes-core);
 this crate is only the terminal frontend (video + input + audio output + frame pacing).
@@ -68,6 +70,9 @@ Shrink your terminal font (or go fullscreen) to get closer to 256×113 cells for
 
 Options:
 
+- `--renderer auto|halfblock|kitty` — video backend (default `auto`: kitty graphics if the terminal answers the query, else half-block).
+- `--kitty-transmit auto|shm|direct` — how kitty frames are transmitted (default `auto`: shared memory if the terminal can read it, else direct).
+- `--kitty-upscale N` — pre-upscale kitty frames by N before sending (default: auto, up to 4× with shm, 1× with direct).
 - `--integer-scale` — only upscale by whole factors.
 - `--no-crop` — show all 240 lines instead of cropping 8 lines of overscan top/bottom.
 - `--ntsc` — use tetanes' NTSC composite filter (CRT look, but pixels change every frame so diffing stops helping).
@@ -116,21 +121,86 @@ can't drift by construction. Video has no such constraint here — the terminal
 has no vsync, so frames just go out when emulated (e.g. 60.0988 vs a 60 Hz
 display is irrelevant).
 
+## Kitty graphics
+
+![kitty graphics renderer, shm, 4x pre-upscale](docs/kitty-shm.png)
+
+<sub>Nova the Squirrel in a real kitty 0.42 window (`--renderer kitty`, shm, 4× pre-upscale).</sub>
+
+`src/kitty_gfx.rs`. With `--renderer auto`, startup sends the graphics query
+action (`a=q`, once with `t=d` and once with `t=s` pointing at a 1×1 shm
+object) plus `CSI 16 t` (only if `TIOCGWINSZ` has no pixel size), followed by a
+DA1 `CSI c` sentinel. Replies are read straight from the tty up to the DA1
+answer, *before* the kitty keyboard query, so neither query swallows the
+other's reply. No answer before DA1 → half-block.
+
+- **Frames**: 24-bit RGB (`f=24`), re-transmitted every frame with `a=T` and a
+  fixed image id + placement id. Re-transmitting an id atomically replaces the
+  old image and its placement; the frame is wrapped in synchronized output
+  (`CSI ?2026`), so there is no flicker. All commands use `q=2`, so kitty never
+  writes responses into the input stream. Identical frames (memcmp against the
+  last sent frame) are not sent at all.
+- **Placement**: cell-based (`c=`/`r=`, `C=1`), so kitty scales on the GPU. The
+  fit uses the real cell pixel size (`TIOCGWINSZ` `ws_xpixel/ws_ypixel`, else
+  `CSI 16 t`, else 1:2), preserves aspect, and is centered; with
+  `--integer-scale` the factor is floored. On resize the old placement is
+  deleted (`a=d,d=I`) before the new one appears; on exit (and from the panic
+  hook) the image is deleted.
+- **Sharpness**: kitty samples images with linear filtering and the protocol has
+  no nearest-neighbor option, so frames are pre-upscaled on the CPU by an
+  integer factor k (nearest-neighbor). The GPU then only bridges the remaining
+  < 2×, so edges stay sharp to within a screen pixel. The cost is k² more pixel
+  data: trivial over shm, expensive over direct, hence the different defaults.
+- **shm** (`t=s`): each frame goes into a fresh POSIX shm object
+  (`/nesk<pid>.<seq>`, within macOS's 31-char limit); only its name travels over
+  the tty. kitty unlinks objects after reading them. **Stale-object policy**: the
+  last 64 names are remembered; when one falls out of that window it is
+  `shm_unlink`ed by us (ENOENT = the terminal consumed it; success = it never
+  did, counted as `stale` in the status line), and everything pending is
+  unlinked on exit. A SIGKILL can still leak up to 64 objects.
+- **direct** (`t=d`): zlib (`o=z`, fast level) → base64 → chunks of ≤ 4096
+  bytes (`m=1` … `m=0`; continuation chunks carry only `m`/`q`). Works over SSH.
+
+Measured in kitty 0.42.1 on Apple Silicon (SMB3 title-screen animation, 1100×800
+pt window, 2× Retina):
+
+| | tty bytes/frame | pixel data/frame | MB/s on the tty @ 60 fps | render (encode + send) |
+|---|---|---|---|---|
+| shm, 4× (1024×896) | ~120 B | 2.69 MB via shm | ~0.01 | ~0.65 ms |
+| shm, 2× (512×448) | ~118 B | 672 KB via shm | ~0.01 | ~0.7 ms |
+| direct, 1× (256×224) | ~14.9 KB | 10 KB zlib | ~0.9 | ~0.6 ms |
+| direct, 2× (`--kitty-upscale 2`) | ~33 KB* | | ~1.6* | |
+| static screen (any mode) | 0 B | — | 0 | — |
+
+<sub>*from `--dump --renderer kitty` (headless, same animation).</sub>
+
+The status line shows e.g. `kitty/shm 4x 1024x896 2688 KB shm | 564 sent 95 same`
+(renderer/transmission, pre-upscale, sent pixel size, payload of the last frame,
+frames sent vs. skipped as unchanged).
+
 ### Tests
 
 ```sh
-cargo test                                      # input backend + audio/pacing unit tests
-python3 tools/pty_input_test.py path/to/game.nes  # end-to-end, in a pseudo-terminal
+cargo test                                         # input, audio/pacing, kitty encoder unit tests
+python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
+python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics
 python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset
 ```
+
+The pty tests play the terminal. `pty_input_test.py` answers (or ignores) the
+kitty keyboard query, sends kitty / legacy key sequences, and checks the `pad:`
+field on the status line. `pty_kitty_test.py` impersonates kitty: it answers the
+graphics query, `CSI 16 t` and DA1, reads shm frames like kitty does (open,
+check size, unlink) or reassembles chunked direct frames, and checks renderer
+selection, escape structure (`a=T`, id reuse, `q=2`, sync output, chunking),
+placement geometry, no output while frames are unchanged, delete-on-resize and
+delete-on-exit, the stale-shm policy when frames are never read, no leaked shm
+objects, and half-block fallback when the query isn't answered.
 
 `pty_audio_test.py` runs with `--volume 0` by default (real stream, no
 sound), samples the status line for 10 s, and checks emu fps ≈ 60, the queue
 stays in band without drifting, pause freezes the queue, and reset doesn't
 underrun.
-
-The input pty test plays the terminal: it answers (or ignores) the kitty query, sends
-kitty / legacy key sequences, and checks the `pad:` field on the status line.
 
 ### Headless dump / benchmark
 
@@ -147,6 +217,11 @@ cargo run --release -- game.nes --dump 2400 --hold start:200-205 \
 ```
 
 `--dump` is silent (audio mixing disabled) unless `--dump-wav` is given.
+
+`--dump-png PATH` also writes the final frame as a 1:1 PNG. With
+`--renderer kitty`, the dump still prints half-block ANSI but additionally
+reports what the kitty renderer would send in direct mode (bytes/frame, frames
+skipped as unchanged, encode time) and the shm payload size.
 
 ## Numbers (Apple Silicon, Nova the Squirrel)
 
