@@ -3,6 +3,7 @@ mod config;
 mod input;
 mod keys;
 mod kitty_gfx;
+mod nes;
 mod render;
 mod term;
 
@@ -17,7 +18,7 @@ use clap::Parser;
 use tetanes_core::{prelude::*, video::VideoFilter};
 
 use crate::audio::{Audio, Pacer, WavDump};
-use crate::input::{Button, Buttons, Command, InputState};
+use crate::input::{ButtonId, Command, InputSpec, InputState, PadSpec, PadState};
 use crate::keys::{Edge, KeyboardProtocol, TermEvent};
 use crate::kitty_gfx::{GfxQuery, KittyGfx, Transmit};
 use crate::render::{HalfBlock, Renderer, Source, Stats};
@@ -165,24 +166,24 @@ fn crop_rect(args: &Args) -> (usize, usize) {
     }
 }
 
-fn apply_buttons(deck: &mut ControlDeck, pressed: impl Fn(Button) -> bool) {
-    let pad = deck.joypad_mut(Player::One);
-    for b in Button::ALL {
-        pad.set_button(b.nes(), pressed(b));
-    }
+/// Every controller the frontend knows, for validating `[bind.*]` sections.
+fn known_pads() -> Vec<PadSpec> {
+    vec![nes::pad_spec()]
 }
 
 // --------------------------------------------------------------------------
 // Headless dump mode
 // --------------------------------------------------------------------------
 
-fn parse_holds(holds: &[String]) -> Result<Vec<(Button, u32, u32)>> {
+fn parse_holds(pad: &PadSpec, holds: &[String]) -> Result<Vec<(ButtonId, u32, u32)>> {
     holds
         .iter()
         .map(|h| {
             let (name, range) = h.split_once(':').context("expected BUTTON:FROM-TO")?;
             let (a, b) = range.split_once('-').context("expected FROM-TO")?;
-            let btn = Button::from_name(name).with_context(|| format!("unknown button {name}"))?;
+            let btn = pad.button(name).with_context(|| {
+                format!("unknown button {name} (buttons: {})", pad.button_ids())
+            })?;
             Ok((btn, a.parse()?, b.parse()?))
         })
         .collect()
@@ -194,7 +195,7 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
         .split_once('x')
         .context("--dump-size must be COLSxROWS")?;
     let (cols, rows): (usize, usize) = (cols.parse()?, rows.parse()?);
-    let holds = parse_holds(&args.holds)?;
+    let holds = parse_holds(&nes::pad_spec(), &args.holds)?;
     let (y0, h) = crop_rect(args);
 
     let mut hb = HalfBlock::new(args.integer_scale);
@@ -218,11 +219,13 @@ fn dump(deck: &mut ControlDeck, args: &Args, frames: u32) -> Result<()> {
     }
     let (mut k_bytes, mut k_sent, mut k_time) = (0usize, 0u32, Duration::ZERO);
     for f in 0..frames {
-        apply_buttons(deck, |b| {
-            holds
-                .iter()
-                .any(|&(hb, a, z)| hb == b && (a..=z).contains(&f))
-        });
+        let mut pad = PadState::default();
+        for &(b, a, z) in &holds {
+            if (a..=z).contains(&f) {
+                pad.insert(b);
+            }
+        }
+        nes::set_pad(deck, pad);
         let t = Instant::now();
         let _ = deck.clock_frame()?;
         emu_time += t.elapsed();
@@ -490,10 +493,13 @@ fn restore_terminal() {
 fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
     let (config, path) = config::Config::load(args.config.as_deref())?;
-    let keymap = config.keymap().with_context(|| match &path {
-        Some(p) => format!("in config {}", p.display()),
-        None => "in built-in bindings".into(),
-    })?;
+    let spec = InputSpec::new(nes::pad_spec());
+    let keymap = config
+        .keymap(&spec, &known_pads())
+        .with_context(|| match &path {
+            Some(p) => format!("in config {}", p.display()),
+            None => "in built-in bindings".into(),
+        })?;
 
     // Open audio before entering the alternate screen so errors stay visible.
     let mut pacer = if args.mute {
@@ -539,7 +545,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
     let mut last_size = (0, 0);
     let mut paused = false;
     let mut show_stats = true;
-    let mut pad = Buttons::default();
+    let mut pad = PadState::default();
 
     // Rolling stats.
     let mut win_start = Instant::now();
@@ -616,7 +622,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
         let sampled = input.sample();
         if !paused {
             pad = sampled;
-            apply_buttons(deck, |b| pad.contains(b));
+            nes::set_pad(deck, pad);
             let _ = deck.clock_frame()?;
             pacer.push(deck.audio_samples());
             win_frames += 1;
@@ -643,7 +649,7 @@ fn run(deck: &mut ControlDeck, args: &Args) -> Result<()> {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
                     " input: {input_label} | pad: {:<10} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
-                    pad.display(),
+                    pad.display(&spec.pad),
                     pacer.label(),
                     last.bytes,
                     hb.detail(&last),

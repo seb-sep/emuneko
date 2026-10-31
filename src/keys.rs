@@ -118,51 +118,19 @@ impl PhysKey {
 pub struct Mods(u8);
 
 impl Mods {
-    pub const NONE: Mods = Mods(0);
-    pub const SHIFT: Mods = Mods(1);
-    pub const ALT: Mods = Mods(2);
     pub const CTRL: Mods = Mods(4);
-    pub const SUPER: Mods = Mods(8);
-    const NAMED: [(Mods, &'static str); 4] = [
-        (Mods::CTRL, "ctrl"),
-        (Mods::ALT, "alt"),
-        (Mods::SHIFT, "shift"),
-        (Mods::SUPER, "super"),
-    ];
+    #[cfg(test)]
+    pub const NONE: Mods = Mods(0);
+    #[cfg(test)]
+    pub const SHIFT: Mods = Mods(1);
 
     pub fn contains(self, m: Mods) -> bool {
         self.0 & m.0 == m.0
     }
 
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Number of modifiers set.
-    pub fn count(self) -> u32 {
-        self.0.count_ones()
-    }
-
-    fn from_name(s: &str) -> Option<Self> {
-        Some(match s {
-            "ctrl" | "control" => Mods::CTRL,
-            "alt" | "opt" | "option" => Mods::ALT,
-            "shift" => Mods::SHIFT,
-            "super" | "cmd" | "command" | "win" => Mods::SUPER,
-            _ => return None,
-        })
-    }
-
     /// Only the shift/alt/ctrl/super bits (ignores caps/num lock state).
     fn from_kitty(v: u32) -> Self {
         Mods((v.saturating_sub(1) & 0b1111) as u8)
-    }
-}
-
-impl std::ops::BitOr for Mods {
-    type Output = Mods;
-    fn bitor(self, rhs: Mods) -> Mods {
-        Mods(self.0 | rhs.0)
     }
 }
 
@@ -234,6 +202,15 @@ impl PhysKey {
     /// (`enter`, `up`, `f5`, `kp0`, `leftshift`, `ArrowUp`, `KeyX`, ...), or
     /// a bare modifier (`shift`), which means both sides. Case-insensitive.
     pub fn parse_name(name: &str) -> Result<Vec<PhysKey>, String> {
+        // A lone " " is the space bar; otherwise ignore padding.
+        let name = if name.trim().is_empty() {
+            name
+        } else {
+            name.trim()
+        };
+        if name.is_empty() {
+            return Err("empty key name".into());
+        }
         let mut chars = name.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {
             return Self::from_char(c).map(|k| vec![k]);
@@ -280,6 +257,12 @@ impl PhysKey {
         if let Some(d) = num("kp").or_else(|| num("numpad")).filter(|d| *d <= 9) {
             return Ok(vec![PhysKey::Kp(d)]);
         }
+        if name.contains('+') {
+            return Err(format!(
+                "`{name}`: bindings are single keys, not combos (modifier keys like \
+                 `shift` can be bound on their own)"
+            ));
+        }
         Err(format!("unknown key `{name}`"))
     }
 
@@ -313,51 +296,6 @@ impl PhysKey {
                 .map(|(s, _)| s.to_string())
                 .unwrap_or_else(|| format!("{k:?}")),
         }
-    }
-}
-
-/// A key plus modifiers that must be held with it, e.g. `ctrl+p`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Chord {
-    pub key: PhysKey,
-    pub mods: Mods,
-}
-
-impl Chord {
-    /// Parse `key` or `mod+...+key`, e.g. `x`, `f5`, `ctrl+shift+r`. A bare
-    /// modifier key like `shift` expands to both sides, hence the `Vec`.
-    pub fn parse(s: &str) -> Result<Vec<Chord>, String> {
-        // A lone " " is the space bar; otherwise ignore padding.
-        let s = if s.trim().is_empty() { s } else { s.trim() };
-        if s.is_empty() {
-            return Err("empty key name".into());
-        }
-        let (mods_part, key_part) = match s.rsplit_once('+') {
-            Some((m, k)) if !k.trim().is_empty() => (Some(m), k.trim()),
-            Some(_) => return Err(format!("`{s}` is missing a key after `+`")),
-            None => (None, s),
-        };
-        let mut mods = Mods::NONE;
-        for m in mods_part.into_iter().flat_map(|m| m.split('+')) {
-            let m = m.trim().to_ascii_lowercase();
-            mods = mods
-                | Mods::from_name(&m).ok_or_else(|| {
-                    format!("unknown modifier `{m}` in `{s}` (use ctrl, alt, shift or super)")
-                })?;
-        }
-        let keys = PhysKey::parse_name(key_part)?;
-        Ok(keys.into_iter().map(|key| Chord { key, mods }).collect())
-    }
-}
-
-impl std::fmt::Display for Chord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (m, name) in Mods::NAMED {
-            if self.mods.contains(m) {
-                write!(f, "{name}+")?;
-            }
-        }
-        f.write_str(&self.key.name())
     }
 }
 
@@ -698,10 +636,10 @@ mod tests {
     }
 
     fn names(s: &str) -> Vec<String> {
-        Chord::parse(s)
+        PhysKey::parse_name(s)
             .unwrap()
             .iter()
-            .map(|c| c.to_string())
+            .map(|k| k.name())
             .collect()
     }
 
@@ -721,11 +659,8 @@ mod tests {
         assert_eq!(names("F12"), ["f12"]);
         assert_eq!(names("Numpad7"), ["kp7"]);
         assert_eq!(names("esc"), ["escape"]);
-        assert_eq!(names("Ctrl+P"), ["ctrl+p"]);
-        assert_eq!(names("shift + ctrl + r"), ["ctrl+shift+r"]);
-        assert_eq!(names("cmd+="), ["super+="]);
-        for bad in ["", "!", "+", "ctrl+", "hyper+x", "f36", "kp10", "nope"] {
-            assert!(Chord::parse(bad).is_err(), "{bad} should fail");
+        for bad in ["", "!", "+", "ctrl+x", "f36", "kp10", "nope"] {
+            assert!(PhysKey::parse_name(bad).is_err(), "{bad} should fail");
         }
     }
 

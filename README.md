@@ -75,23 +75,29 @@ Bindings are read from `~/.config/emuneko/config.toml` (or
 default:
 
 ```toml
-[bind.nes]
-a = ["x", "k"]       # one key or a list
+[commands]
+pause = ["p", "f2"]  # one key or a list
+
+[bind.nes]           # one section per console
+a = ["x", "k"]
 start = "enter"
 select = []          # unbind
-
-[commands]
-pause = ["p", "ctrl+p"]
 ```
 
-Keys are physical positions named by their unshifted US-layout character
-(`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`, `leftshift`,
-or `shift` for either side); web `KeyboardEvent.code` names like `KeyX` and
-`ArrowUp` work too. Setting a button or command replaces its defaults, and
-keys you assign are removed from the defaults you didn't touch. Commands can
-take modifiers (`ctrl+p`); game buttons can't. Unknown fields, bad key names
-and keys bound to both a button and a command are errors, reported with the
-line. Ctrl-C always quits.
+A binding is a single physical key, named by its unshifted US-layout
+character (`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`,
+`leftshift`, or `shift` for either side); web `KeyboardEvent.code` names like
+`KeyX` and `ArrowUp` work too. There are no modifier combos. Setting a
+command or button replaces its defaults, and keys you assign are removed from
+the defaults you didn't touch.
+
+Internally the file is resolved against an input spec: the frontend's
+commands plus the running core's pad (its buttons, labels and default keys;
+`src/nes.rs` for the NES). After loading, every key must be bound at most once
+across `[commands]` and the pad. A key bound twice, an unknown console,
+button or command, or a bad key name is an error with its line number.
+Sections for consoles other than the running one are checked too. Ctrl-C
+always quits.
 
 ## Usage
 

@@ -1,5 +1,10 @@
-//! Key events -> NES controller state and emulator commands, via a
-//! [`Keymap`] (built from the config file, see [`crate::config`]).
+//! Key events -> controller state and emulator commands.
+//!
+//! What can be bound is described by an [`InputSpec`]: the frontend's own
+//! [`Command`]s plus the running core's [`PadSpec`] (its buttons, labels and
+//! default keys). The config file is resolved against it into a [`Keymap`]
+//! (see [`crate::config`]), which maps each physical key to exactly one
+//! [`Action`].
 //!
 //! [`InputState`] tracks *physical keys* rather than buttons, so holding
 //! `Right` and `D` and releasing one keeps the D-pad held. It's sampled once
@@ -8,116 +13,119 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tetanes_core::input::JoypadBtnState;
-
-use crate::config::{CTRL_C, Config};
-use crate::keys::{Chord, Edge, KeyEvent, PhysKey};
+use crate::keys::{Edge, KeyEvent, Mods, PhysKey};
 
 // --------------------------------------------------------------------------
-// Buttons + key mapping
+// Specs
 // --------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Button {
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    B,
-    Select,
-    Start,
+/// Everything bindable in a session: global commands plus one pad.
+#[derive(Clone, Debug)]
+pub struct InputSpec {
+    pub commands: Vec<CommandSpec>,
+    pub pad: PadSpec,
 }
 
-impl Button {
-    pub const ALL: [Button; 8] = [
-        Button::Up,
-        Button::Down,
-        Button::Left,
-        Button::Right,
-        Button::A,
-        Button::B,
-        Button::Select,
-        Button::Start,
-    ];
-
-    pub fn nes(self) -> JoypadBtnState {
-        match self {
-            Button::Up => JoypadBtnState::UP,
-            Button::Down => JoypadBtnState::DOWN,
-            Button::Left => JoypadBtnState::LEFT,
-            Button::Right => JoypadBtnState::RIGHT,
-            Button::A => JoypadBtnState::A,
-            Button::B => JoypadBtnState::B,
-            Button::Select => JoypadBtnState::SELECT,
-            Button::Start => JoypadBtnState::START,
+impl InputSpec {
+    /// The built-in commands with `pad`.
+    pub fn new(pad: PadSpec) -> Self {
+        InputSpec {
+            commands: Command::defaults(),
+            pad,
         }
     }
+}
 
-    fn bit(self) -> u8 {
-        1 << Button::ALL.iter().position(|&b| b == self).unwrap()
-    }
+#[derive(Clone, Debug)]
+pub struct CommandSpec {
+    pub command: Command,
+    pub default_keys: Vec<PhysKey>,
+}
 
-    fn glyph(self) -> &'static str {
-        match self {
-            Button::Up => "↑",
-            Button::Down => "↓",
-            Button::Left => "←",
-            Button::Right => "→",
-            Button::A => "A",
-            Button::B => "B",
-            Button::Select => "Sel",
-            Button::Start => "St",
-        }
-    }
+/// A core's controller: its buttons, in the core's order. Owned data so a
+/// core can build it at runtime (e.g. from libretro input descriptors).
+#[derive(Clone, Debug)]
+pub struct PadSpec {
+    /// Config section name: `[bind.<id>]`.
+    pub id: String,
+    pub buttons: Vec<ButtonSpec>,
+}
 
+#[derive(Clone, Debug)]
+pub struct ButtonSpec {
     /// Name in the config file and `--hold`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Button::Up => "up",
-            Button::Down => "down",
-            Button::Left => "left",
-            Button::Right => "right",
-            Button::A => "a",
-            Button::B => "b",
-            Button::Select => "select",
-            Button::Start => "start",
+    pub id: String,
+    /// Short label for the status line.
+    pub label: String,
+    pub default_keys: Vec<PhysKey>,
+}
+
+impl PadSpec {
+    /// Build from a static table of `(id, label, default key names)`.
+    /// Panics on a bad default key name (a bug in the table).
+    pub fn from_table(id: &str, table: &[(&str, &str, &[&str])]) -> Self {
+        assert!(table.len() <= PadState::MAX_BUTTONS, "too many buttons");
+        PadSpec {
+            id: id.into(),
+            buttons: table
+                .iter()
+                .map(|(id, label, keys)| ButtonSpec {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                    default_keys: parse_defaults(keys),
+                })
+                .collect(),
         }
     }
 
-    pub fn from_name(s: &str) -> Option<Self> {
-        let s = s.to_ascii_lowercase();
-        Button::ALL.into_iter().find(|b| b.name() == s)
+    pub fn button(&self, id: &str) -> Option<ButtonId> {
+        let id = id.to_ascii_lowercase();
+        self.buttons
+            .iter()
+            .position(|b| b.id == id)
+            .map(|i| ButtonId(i as u8))
+    }
+
+    pub fn button_ids(&self) -> String {
+        self.buttons
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
-/// Set of held NES buttons.
+fn parse_defaults(names: &[&str]) -> Vec<PhysKey> {
+    names
+        .iter()
+        .flat_map(|n| PhysKey::parse_name(n).expect("default key names parse"))
+        .collect()
+}
+
+/// Index into [`PadSpec::buttons`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ButtonId(pub u8);
+
+/// Held buttons; bit `i` is `PadSpec::buttons[i]`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Buttons(u8);
+pub struct PadState(u32);
 
-impl Buttons {
-    fn insert(&mut self, b: Button) {
-        self.0 |= b.bit();
+impl PadState {
+    pub const MAX_BUTTONS: usize = 32;
+
+    pub fn insert(&mut self, b: ButtonId) {
+        self.0 |= 1 << b.0;
     }
 
-    fn union(self, other: Buttons) -> Buttons {
-        Buttons(self.0 | other.0)
+    pub fn contains(self, b: ButtonId) -> bool {
+        self.0 & (1 << b.0) != 0
     }
 
-    fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    pub fn contains(self, b: Button) -> bool {
-        self.0 & b.bit() != 0
-    }
-
-    /// Compact display like `←↑ A B` for the status line.
-    pub fn display(self) -> String {
-        let s: Vec<&str> = Button::ALL
-            .iter()
-            .filter(|&&b| self.contains(b))
-            .map(|b| b.glyph())
+    /// Compact display like `← ↑ A B` for the status line.
+    pub fn display(self, spec: &PadSpec) -> String {
+        let s: Vec<&str> = (0..spec.buttons.len())
+            .filter(|&i| self.contains(ButtonId(i as u8)))
+            .map(|i| spec.buttons[i].label.as_str())
             .collect();
         if s.is_empty() {
             "-".into()
@@ -131,7 +139,7 @@ impl Buttons {
 // Emulator commands
 // --------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Command {
     Quit,
     Pause,
@@ -149,74 +157,65 @@ impl Command {
             Command::ToggleStats => "stats",
         }
     }
+
+    fn defaults() -> Vec<CommandSpec> {
+        [
+            (Command::Quit, &["escape", "q"][..]),
+            (Command::Pause, &["p"]),
+            (Command::Reset, &["r"]),
+            (Command::ToggleStats, &["tab"]),
+        ]
+        .into_iter()
+        .map(|(command, keys)| CommandSpec {
+            command,
+            default_keys: parse_defaults(keys),
+        })
+        .collect()
+    }
 }
 
 // --------------------------------------------------------------------------
 // Keymap
 // --------------------------------------------------------------------------
 
-/// Resolved bindings: physical key -> pad buttons, chord -> command.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Keymap {
-    pad: HashMap<PhysKey, Buttons>,
-    commands: Vec<(Chord, Command)>,
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Action {
+    Command(Command),
+    Button(ButtonId),
 }
 
-impl Default for Keymap {
-    fn default() -> Self {
-        Config::default()
-            .keymap()
-            .expect("built-in bindings are valid")
-    }
-}
+/// Resolved bindings: each physical key does at most one thing. Built (and
+/// validated) by [`crate::config::Config::keymap`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Keymap(HashMap<PhysKey, Action>);
 
 impl Keymap {
-    pub(crate) fn empty() -> Self {
-        Keymap {
-            pad: HashMap::new(),
-            commands: Vec::new(),
+    /// Bind `key`, returning the action it already had, if any.
+    pub(crate) fn bind(&mut self, key: PhysKey, action: Action) -> Option<Action> {
+        self.0.insert(key, action)
+    }
+
+    pub fn get(&self, key: PhysKey) -> Option<Action> {
+        self.0.get(&key).copied()
+    }
+
+    fn button(&self, key: PhysKey) -> Option<ButtonId> {
+        match self.get(key) {
+            Some(Action::Button(b)) => Some(b),
+            _ => None,
         }
     }
 
-    pub(crate) fn bind_button(&mut self, key: PhysKey, b: Button) {
-        self.pad.entry(key).or_default().insert(b);
-    }
-
-    pub(crate) fn bind_command(&mut self, chord: Chord, c: Command) {
-        if !self.commands.contains(&(chord, c)) {
-            self.commands.push((chord, c));
-        }
-    }
-
-    fn buttons(&self, key: PhysKey) -> Buttons {
-        self.pad.get(&key).copied().unwrap_or_default()
-    }
-
-    pub fn buttons_for(&self, key: PhysKey) -> Vec<Button> {
-        let b = self.buttons(key);
-        Button::ALL.into_iter().filter(|x| b.contains(*x)).collect()
-    }
-
-    pub(crate) fn command_for(&self, chord: Chord) -> Option<Command> {
-        self.commands
-            .iter()
-            .find(|(c, _)| *c == chord)
-            .map(|(_, cmd)| *cmd)
-    }
-
-    /// The command for a key event, if any. A binding matches when its
-    /// modifiers are held (extra ones are fine: `q` also fires on Shift+Q);
-    /// the binding with the most modifiers wins. Ctrl+C always quits.
-    /// Keys that hit a command never reach the pad.
+    /// The command for a key event, if any. Modifiers are ignored, except
+    /// that Ctrl+C always quits.
     pub fn command(&self, ev: &KeyEvent) -> Option<Command> {
-        if ev.key == CTRL_C.key && ev.mods.contains(CTRL_C.mods) {
+        if ev.key == PhysKey::Us('c') && ev.mods.contains(Mods::CTRL) {
             return Some(Command::Quit);
         }
-        self.commands
-            .iter()
-            .filter(|(c, _)| c.key == ev.key && ev.mods.contains(c.mods))
-            .max_by_key(|(c, _)| c.mods.count())
-            .map(|(_, cmd)| *cmd)
+        match self.get(ev.key) {
+            Some(Action::Command(c)) => Some(c),
+            _ => None,
+        }
     }
 }
 
@@ -224,7 +223,6 @@ impl Keymap {
 // Per-frame key state
 // --------------------------------------------------------------------------
 
-#[derive(Default)]
 pub struct InputState {
     keymap: Keymap,
     held: HashSet<PhysKey>,
@@ -236,7 +234,8 @@ impl InputState {
     pub fn new(keymap: Keymap) -> Self {
         InputState {
             keymap,
-            ..Default::default()
+            held: HashSet::new(),
+            tapped: HashSet::new(),
         }
     }
 
@@ -245,7 +244,7 @@ impl InputState {
     }
 
     pub fn apply(&mut self, ev: &KeyEvent) {
-        if self.keymap.buttons(ev.key).is_empty() {
+        if self.keymap.button(ev.key).is_none() {
             return;
         }
         match ev.edge {
@@ -265,15 +264,16 @@ impl InputState {
         self.tapped.clear();
     }
 
-    /// Buttons for the next emulated frame.
-    pub fn sample(&mut self) -> Buttons {
-        let b = self
-            .held
-            .iter()
-            .chain(&self.tapped)
-            .fold(Buttons::default(), |b, k| b.union(self.keymap.buttons(*k)));
+    /// Pad state for the next emulated frame.
+    pub fn sample(&mut self) -> PadState {
+        let mut pad = PadState::default();
+        for k in self.held.iter().chain(&self.tapped) {
+            if let Some(b) = self.keymap.button(*k) {
+                pad.insert(b);
+            }
+        }
         self.tapped.clear();
-        b
+        pad
     }
 }
 
@@ -284,7 +284,29 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::Mods;
+
+    fn spec() -> PadSpec {
+        PadSpec::from_table(
+            "test",
+            &[
+                ("right", "→", &["right", "d"]),
+                ("a", "A", &["x"]),
+                ("b", "B", &["z"]),
+            ],
+        )
+    }
+
+    fn state() -> InputState {
+        let s = spec();
+        let mut km = Keymap::default();
+        for (i, b) in s.buttons.iter().enumerate() {
+            for k in &b.default_keys {
+                km.bind(*k, Action::Button(ButtonId(i as u8)));
+            }
+        }
+        km.bind(PhysKey::Us('q'), Action::Command(Command::Quit));
+        InputState::new(km)
+    }
 
     fn ev(key: PhysKey, edge: Edge) -> KeyEvent {
         KeyEvent {
@@ -294,77 +316,78 @@ mod tests {
         }
     }
 
+    fn shown(s: &mut InputState) -> String {
+        s.sample().display(&spec())
+    }
+
     #[test]
     fn press_hold_release() {
-        let mut s = InputState::default();
+        let mut s = state();
         s.apply(&ev(PhysKey::Right, Edge::Down));
         s.apply(&ev(PhysKey::Us('x'), Edge::Down));
-        let b = s.sample();
-        assert!(b.contains(Button::Right) && b.contains(Button::A));
+        assert_eq!(shown(&mut s), "→ A");
         s.apply(&ev(PhysKey::Us('x'), Edge::Up));
-        let b = s.sample();
-        assert!(b.contains(Button::Right) && !b.contains(Button::A));
+        assert_eq!(shown(&mut s), "→");
         // Held with no further events: still held.
-        assert!(s.sample().contains(Button::Right));
+        assert_eq!(shown(&mut s), "→");
     }
 
     #[test]
     fn two_keys_same_button() {
-        let mut s = InputState::default();
+        let mut s = state();
         s.apply(&ev(PhysKey::Right, Edge::Down));
         s.apply(&ev(PhysKey::Us('d'), Edge::Down));
         s.apply(&ev(PhysKey::Us('d'), Edge::Up));
-        assert!(s.sample().contains(Button::Right));
+        assert_eq!(shown(&mut s), "→");
         s.apply(&ev(PhysKey::Right, Edge::Up));
-        assert!(!s.sample().contains(Button::Right));
+        assert_eq!(shown(&mut s), "-");
     }
 
     #[test]
     fn tap_within_one_frame_is_kept() {
-        let mut s = InputState::default();
+        let mut s = state();
         s.apply(&ev(PhysKey::Us('z'), Edge::Down));
         s.apply(&ev(PhysKey::Us('z'), Edge::Up));
-        assert_eq!(s.sample().display(), "B");
-        assert_eq!(s.sample().display(), "-");
+        assert_eq!(shown(&mut s), "B");
+        assert_eq!(shown(&mut s), "-");
     }
 
     #[test]
     fn focus_loss_clears() {
-        let mut s = InputState::default();
-        s.apply(&ev(PhysKey::Left, Edge::Down));
+        let mut s = state();
+        s.apply(&ev(PhysKey::Right, Edge::Down));
         s.release_all();
-        assert_eq!(s.sample().display(), "-");
+        assert_eq!(shown(&mut s), "-");
     }
 
     #[test]
-    fn commands() {
-        let km = Keymap::default();
-        let ctrl_c = KeyEvent {
-            key: PhysKey::Us('c'),
-            edge: Edge::Down,
-            mods: Mods::CTRL,
+    fn commands_ignore_mods_and_ctrl_c_quits() {
+        let s = state();
+        let with = |key, mods| KeyEvent {
+            mods,
+            ..ev(key, Edge::Down)
         };
-        assert_eq!(km.command(&ctrl_c), Some(Command::Quit));
-        assert_eq!(km.command(&ev(PhysKey::Us('c'), Edge::Down)), None);
         assert_eq!(
-            km.command(&ev(PhysKey::Tab, Edge::Down)),
-            Some(Command::ToggleStats)
+            s.command(&with(PhysKey::Us('q'), Mods::NONE)),
+            Some(Command::Quit)
         );
-        assert_eq!(km.command(&ev(PhysKey::Us('x'), Edge::Down)), None);
-        let shift_q = KeyEvent {
-            mods: Mods::SHIFT,
-            ..ev(PhysKey::Us('q'), Edge::Down)
-        };
-        assert_eq!(km.command(&shift_q), Some(Command::Quit));
+        assert_eq!(
+            s.command(&with(PhysKey::Us('q'), Mods::SHIFT)),
+            Some(Command::Quit)
+        );
+        assert_eq!(
+            s.command(&with(PhysKey::Us('c'), Mods::CTRL)),
+            Some(Command::Quit)
+        );
+        assert_eq!(s.command(&with(PhysKey::Us('c'), Mods::NONE)), None);
+        assert_eq!(s.command(&with(PhysKey::Us('x'), Mods::NONE)), None);
     }
 
     #[test]
-    fn one_key_two_buttons() {
-        let mut km = Keymap::empty();
-        km.bind_button(PhysKey::Us('e'), Button::Up);
-        km.bind_button(PhysKey::Us('e'), Button::Right);
-        let mut s = InputState::new(km);
-        s.apply(&ev(PhysKey::Us('e'), Edge::Down));
-        assert_eq!(s.sample().display(), "↑ →");
+    fn pad_spec_lookup() {
+        let s = spec();
+        assert_eq!(s.button("A"), Some(ButtonId(1)));
+        assert_eq!(s.button("start"), None);
+        assert_eq!(s.button_ids(), "right, a, b");
     }
 }

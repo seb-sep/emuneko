@@ -2,9 +2,9 @@
 # --config PATH) and edit. Every entry is optional; this file lists the
 # built-in defaults.
 #
-# Keys are physical positions, named by what they type on a US layout, so
-# "w" is the key left of "e" on AZERTY and Dvorak too. Names are
-# case-insensitive:
+# A binding is one physical key (no ctrl+/shift+ combos), named by what it
+# types on a US layout, so "w" is the key left of "e" on AZERTY and Dvorak
+# too. Names are case-insensitive:
 #   characters   "x", "1", "/", "space"  (unshifted: "=" not "+", "1" not "!")
 #   named keys   "enter", "tab", "backspace", "escape", "up", "down", "left",
 #                "right", "home", "end", "pageup", "pagedown", "insert",
@@ -13,10 +13,21 @@
 #                either side
 #   web names    "KeyX", "Digit1", "ArrowUp", "ShiftLeft", "Numpad0", ...
 #
-# A value is one key or a list. Setting a button or command replaces its
+# A value is one key or a list; [] unbinds. Setting something replaces its
 # defaults, and any key you assign is also dropped from the defaults you
-# didn't touch, so `a = "w"` works without rebinding Up. `[]` unbinds.
+# didn't touch, so `a = "w"` works without rebinding Up. Otherwise every key
+# may be bound once across [commands] and the console's pad; a key bound
+# twice is an error.
 
+# Emulator commands, on key press. Ctrl+C always quits too.
+[commands]
+quit = ["escape", "q"]
+pause = ["p"]
+reset = ["r"]
+stats = ["tab"]
+
+# Pads, one section per console. Only the running console's section is
+# used, but all of them are checked.
 [bind.nes]
 up = ["up", "w"]
 down = ["down", "s"]
@@ -26,12 +37,3 @@ a = ["x", "k"]
 b = ["z", "j"]
 select = ["backspace", "space", "shift"]
 start = ["enter", "kpenter"]
-
-# Commands fire on key press. They can take modifiers ("ctrl+p",
-# "shift+alt+r"); a binding also fires with extra modifiers held, and the
-# most specific binding wins. Ctrl+C always quits, whatever this says.
-[commands]
-quit = ["escape", "q", "ctrl+c"]
-pause = ["p"]
-reset = ["r"]
-stats = ["tab"]
