@@ -42,13 +42,22 @@ Each layer has its own folder. `graphics/` and `audio/` see only the data types
 in `cores/` (`Frame`, `Samples`) and never each other. `input/` knows no
 consoles: it defines the `PadButton` trait and `PadState`, and each core
 brings its own button enum. The list of known consoles lives in
-`cores/mod.rs` (`CONSOLES`).
+`cores/mod.rs` (`CONSOLES`). `config/` sits on top of `input/` and
+`graphics/`: it deserializes straight into their types (`Command`, each
+`PadButton` enum, `RendererMode`, `TransmitMode`), and neither of them knows
+about it. It knows no consoles either; callers hand it `cores::CONSOLES`.
 
 ```
 src/
 ├── main.rs            CLI, console dispatch, run loop and --dump, generic over any Core
+├── cli.rs             `emuneko config validate|show|guide|init`
+├── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 ├── rom.rs             console detection (extension / --console), .zip reader, .sav path
 ├── term.rs            raw mode, alternate screen, window size, startup probe
+├── config/
+│   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
+│   ├── bindings.rs    [commands] + [bind.<console>] → Keymap, generic over PadButton
+│   └── doc.rs         `config guide`, `config show` and the default file, generated from the docs
 ├── cores/
 │   ├── mod.rs         Core trait, VideoSpec, FrameOutput, console registry
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
@@ -56,7 +65,7 @@ src/
 │   ├── nes.rs         TetanesCore and NesButton
 │   └── gba.rs         GbaCore (mGBA), GbaButton, save-type selection
 ├── graphics/
-│   ├── mod.rs         Renderer trait, Rendered, Stats
+│   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
 │   ├── halfblock.rs   ▀ truecolor renderer
 │   └── kitty.rs       kitty graphics protocol renderer
 ├── audio/
@@ -68,8 +77,7 @@ src/
 └── input/
     ├── mod.rs         Command, Keymap, PadState, per-frame sampling
     ├── keys.rs        PhysKey, Mods, KeyEvent, KeyboardProtocol trait
-    ├── kitty.rs       kitty keyboard protocol decoder
-    └── config.rs      ~/.emuneko/config.toml, generic over PadButton
+    └── kitty.rs       kitty keyboard protocol decoder
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen; `mgba/` is the submodule
 tests/gba.rs           headless GBA tests (PNG dumps, .sav round trip, WAV, errors)
 tests/roms/flashcount/ tiny public-domain GBA test ROMs and their source
@@ -160,16 +168,21 @@ them: `U`/`I` above `J`/`K` (B/A) on the right hand, and `C`/`V` continuing the
 
 `P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
 
-### Key bindings
+Bindings can be changed in the config file; see [Configuration](#configuration).
 
-Bindings are read from `~/.emuneko/config.toml` (or `--config PATH`). With
-no file, every console uses its built-in defaults.
-[`config.example.toml`](config.example.toml) lists every option with its
-default:
+## Configuration
+
+Settings are read from `~/.emuneko/config.toml` (or `--config PATH`). With no
+file, everything has its built-in default. The file is TOML and every entry is
+optional:
 
 ```toml
 [commands]
 pause = ["p", "f2"]  # one key or a list
+
+[graphics]
+renderer = "halfblock"   # auto (default) | halfblock | kitty
+kitty_transmit = "auto"  # auto (default) | shm | direct
 
 [bind.nes]           # one section per console
 a = ["x", "k"]
@@ -181,26 +194,69 @@ l = ["q", "u"]       # `q` is taken from the quit defaults
 r = "e"
 ```
 
+[`config.example.toml`](config.example.toml) is the full default file, with
+comments; `emuneko config init` writes exactly that to
+`~/.emuneko/config.toml` (a unit test keeps the two identical). The `config`
+subcommands:
+
+```sh
+emuneko config init [--force]     # write the default config; never overwrites without --force
+emuneko config validate           # check it; prints "OK: PATH" or every error with its line, exits 1 on error
+emuneko config show               # the file merged over the defaults, as TOML marking each value's source
+emuneko config guide              # every section, key, value and default, key names and the rules
+```
+
+Each takes `--config PATH` to use another file. `validate` checks everything a
+run would, for every console at once: TOML syntax, unknown sections, keys,
+commands, buttons and key names, duplicate keys, and graphics values. With no
+file it says the defaults are in use, which is valid. `show` prints valid TOML
+that can be copied into a config: values from the file are marked
+`# from file, line N`, the rest `# default`; a default that lost keys to
+another binding says which and where. (The commands' defaults differ per
+console when a pad takes one of their keys, as `l = ["q", "u"]` above does
+for GBA only; `show` then prints the commands without that key, so the
+copied file stays valid for every console.) A ROM file literally named
+`config` runs with `emuneko ./config`.
+
+`[graphics]`: `renderer` picks the video backend (`auto` probes for kitty
+graphics and falls back to half-block) and `kitty_transmit` how kitty frames
+are sent (see [Kitty graphics](#kitty-graphics)). The command line overrides
+the file, which overrides the defaults: `--renderer kitty` wins over
+`renderer = "halfblock"`. `--dump` doesn't read the config.
+
 A binding is a single physical key, named by its unshifted US-layout
 character (`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`,
 `leftshift`, or `shift` for either side); web `KeyboardEvent.code` names like
 `KeyX` and `ArrowUp` work too. There are no modifier combos. Setting a
 command or button replaces its defaults, and keys you assign are removed from
-the defaults you didn't touch.
+the defaults you didn't touch. Otherwise a key bound twice is an error naming
+both lines. Ctrl-C always quits.
 
-Each console has a fixed button enum implementing `PadButton` (`NesButton` in
-`src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and `GbaButton` in
-`src/cores/gba.rs`, `"gba"`, with `l` and `r` besides the NES buttons), and its `[bind.<console>]`
-section deserializes straight into it, as `[commands]` does into `Command`.
-`src/input/config.rs` is generic: `Config::keymap::<B>()` parses only `B`'s
-section. An unknown button or command is a serde error with its line number.
-The file is then resolved into a key → action table, and every key must be
-bound at most once across `[commands]` and the pad; a duplicate is an error
-naming both lines. `cores::keymap` checks the section of every console in
-`cores::CONSOLES`, not just the running one's, and rejects unknown section
-names (with their line). Adding a console means adding its enum and one
-`Console::of::<B>()` line there; nothing under `src/input/` changes. Ctrl-C
-always quits.
+How it's built: each console has a fixed button enum implementing `PadButton`
+(`NesButton` in `src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and
+`GbaButton` in `src/cores/gba.rs`, `"gba"`, with `l` and `r` besides the NES
+buttons), and its `[bind.<console>]` section deserializes straight into it, as
+`[commands]` does into `Command` and `[graphics]` into `RendererMode` and
+`TransmitMode`. An unknown button, command, key or value is a serde error with
+its line number. `src/config/bindings.rs` is generic: `Config::bindings::<B>()`
+parses only `B`'s section and resolves it into a key → action table, recording
+where each key came from for `config show`. `Config::check(cores::CONSOLES)`
+runs that for every console, not just the running one, and rejects unknown
+section names (with their line). Adding a console means adding its enum and
+one `Console::of::<B>()` line in `cores::CONSOLES`; nothing under
+`src/input/` or `src/config/` changes, and the guide, `show` and the default
+file pick it up.
+
+All of these enums are declared with `named_enum!` (`src/named.rs`), which
+derives the serde names from `Variant = "name"` pairs and implements `Named`:
+`ALL`, `name()`, and `DOC`/`doc()`, the enum's and each variant's `///` doc
+comments. `config guide`, the default config's comments and the
+`--renderer`/`--kitty-transmit` help text are generated from those comments,
+the section docs (`config::SECTIONS`), the key-name help (`KEY_NAME_HELP` in
+`input/keys.rs`) and the rules (`config::RULES`), so there's no second copy to
+drift. Unit tests check that every command, button, section, graphics key and
+value has doc text and appears in the guide, and that the serde field lists of
+the file's sections match the documented ones.
 
 ## Usage
 
@@ -228,8 +284,9 @@ Options:
 - `--bios PATH` — GBA: boot a real GBA BIOS image (with the boot logo)
   instead of mGBA's built-in HLE BIOS (the default; no BIOS file needed).
 
-- `--renderer auto|halfblock|kitty` — video backend (default `auto`: kitty graphics if the terminal answers the query, else half-block).
-- `--kitty-transmit auto|shm|direct` — how kitty frames are transmitted (default `auto`: shared memory if the terminal can read it, else direct).
+- `--renderer auto|halfblock|kitty` — video backend (default: `[graphics] renderer` from the config, else `auto`: kitty graphics if the terminal answers the query, else half-block).
+- `--kitty-transmit auto|shm|direct` — how kitty frames are transmitted (default: `[graphics] kitty_transmit` from the config, else `auto`: shared memory if the terminal can read it, else direct).
+- `--config PATH` — config file to read instead of `~/.emuneko/config.toml` (see [Configuration](#configuration)).
 - `--kitty-upscale N` — pre-upscale kitty frames by N before sending (default: auto, up to 4× with shm, 1× with direct).
 - `--integer-scale` — only upscale by whole factors.
 - `--no-crop` — NES: show all 240 lines instead of cropping 8 lines of overscan top/bottom.
@@ -399,7 +456,10 @@ check size, unlink) or reassembles chunked direct frames, and checks renderer
 selection, escape structure (`a=T`, id reuse, `q=2`, sync output, chunking),
 placement geometry, no output while frames are unchanged, delete-on-resize and
 delete-on-exit, the stale-shm policy when frames are never read, no leaked shm
-objects, and half-block fallback when the query isn't answered.
+objects, half-block fallback when the query isn't answered, and `[graphics]`
+in the config selecting the renderer and transmission, with `--renderer` /
+`--kitty-transmit` overriding it. All three pty tests set `HOME` to a temp
+dir, so a real `~/.emuneko/config.toml` doesn't affect them.
 
 `pty_audio_test.py` runs with `--volume 0` by default (real stream, no
 sound), samples the status line for 10 s, and checks emu fps ≈ 60, the queue
