@@ -1,6 +1,6 @@
 //! emuneko web: a proof of concept of mGBA in the browser, as a Rust
-//! single-page app. Pick a .gba ROM and play with the keyboard. No audio
-//! or saves yet.
+//! single-page app. Pick a .gba ROM and play with the keyboard, or with
+//! on-screen controls on a touch screen. No audio or saves yet.
 //!
 //! The flow: `start` builds the page; picking a file reads it into memory
 //! and hands it to mGBA (`shim.c`); a requestAnimationFrame loop runs the
@@ -17,6 +17,7 @@ use web_sys::{
 };
 
 mod libc_glue;
+mod touch;
 
 unsafe extern "C" {
     fn emu_load(data: *const u8, size: usize) -> i32;
@@ -75,6 +76,8 @@ struct App {
     running: bool,
     /// Buttons held on the keyboard.
     keys: u32,
+    /// Buttons held on the touch controls.
+    touch: u32,
     /// Timestamp of the previous animation frame.
     last: Option<f64>,
     /// Time owed to the emulator, in ms.
@@ -123,7 +126,7 @@ pub fn start() -> Result<(), JsValue> {
          Start: Enter · Select: Backspace / Space / Shift",
     ));
 
-    for node in [&title, &picker, canvas.unchecked_ref(), &status, &help] {
+    for node in [&title, &picker, canvas.unchecked_ref(), &status] {
         body.append_child(node)?;
     }
 
@@ -132,10 +135,14 @@ pub fn start() -> Result<(), JsValue> {
         status,
         running: false,
         keys: 0,
+        touch: 0,
         last: None,
         owed: 0.0,
         rgba: vec![0; (WIDTH * HEIGHT * 4) as usize],
     }));
+
+    touch::add(&doc, &body, app.clone())?;
+    body.append_child(&help)?;
 
     // Picking a file: read it, then load it.
     {
@@ -242,7 +249,7 @@ fn tick(app: &Shared, now: f64) {
     let mut ran = 0;
     while a.owed >= FRAME_MS && ran < 4 {
         // SAFETY: a game is loaded.
-        unsafe { emu_run_frame(a.keys) };
+        unsafe { emu_run_frame(a.keys | a.touch) };
         a.owed -= FRAME_MS;
         ran += 1;
     }
