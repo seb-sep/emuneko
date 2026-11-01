@@ -19,41 +19,49 @@ python3 -m http.server -d web/dist 8080   # then open http://localhost:8080
 To try it on a phone, serve on your LAN (`--bind 0.0.0.0`) and open the Mac's
 address; the touch controls appear on touch screens.
 
-`cargo test` in `web/` runs the pure-Rust parts natively (key mapping, touch
-layouts, and loading `roms/nova.nes` through the NES core if it's there).
+`cargo test -p emuneko-web` runs the pure-Rust parts natively (key mapping,
+touch layouts, and loading `roms/nova.nes` through the NES core if it's
+there). This crate is a member of the repo's workspace, so it shares the root
+`Cargo.lock` and `target/`.
+
+Like the terminal app, it has a `nes` and a `gba` feature, both on by
+default. A NES-only build needs no C toolchain:
+`cargo build -p emuneko-web --release --target wasm32-unknown-unknown
+--no-default-features --features nes` (then the `wasm-bindgen` step of
+`build.sh`).
 
 ## How it fits together
 
 The emulation is `crates/emuneko-core`, the same crate the terminal app
 uses: the `Core` trait and the NES (tetanes) and GBA (mGBA) cores behind it.
-This crate is only the browser side, and only `game.rs` knows which consoles
-exist.
+This crate is only the browser side, and names no console or core.
 
-- `src/game.rs`: `open` works out the console of the picked file
-  (`rom::from_bytes`: extension, else header, zips unpacked), loads that
-  console's core and wraps it in `Running<C: Core>`. The page holds it as a
+- `src/game.rs`: `open` reads the picked file (`rom::from_bytes`: extension,
+  else header, zips unpacked) and hands it to `emuneko_core::cores::open`,
+  which loads the right core and passes it to a `WithCore` visitor that
+  wraps it in `Running<C: Core>`. The page holds it as a
   `Box<dyn Game>`: step a frame with these keys and touches held, give me the
   picture, the frame rate, the touch layout, the help line.
 - `src/keys.rs`: `KeyboardEvent.code` to buttons, through each button's
   `PadButton::default_keys()` (the terminal app's defaults: `KeyX` is `x`,
   `ShiftLeft` is `shift`, `NumpadEnter` is `kpenter`).
-- `src/touch.rs`: the on-screen pad. Each console's button enum implements
-  `WebPad`, a `Layout` (D-pad plus named buttons, and the CSS class whose grid
-  places them: `.pad.nes`, `.pad.gba` in `index.html`). The pad is rebuilt
-  on every load.
+- `src/touch.rs`: the on-screen pad. `Layout::of::<B>()` derives it from a
+  button enum: a D-pad if it has all four directions, then a button for each
+  of the rest, labeled with its name; the console name is the CSS class whose
+  grid places them (`.pad.nes`, `.pad.gba` in `index.html`). The pad is
+  rebuilt on every load.
 - `src/audio.rs`: cores are asked for samples at the AudioContext's rate;
   whatever `Samples` come back (mono or stereo) go into a Web Audio buffer
   scheduled right after the previous one.
 - `src/lib.rs`: the page. A `requestAnimationFrame` loop steps the game at
   its own frame rate (NES 60.1, GBA 59.7 fps), draws the core's visible
   frame onto a `<canvas>` sized to it, and flushes the sound.
-- `src/libc_glue.rs`: makes mGBA's C work in a browser. Rust allocates
-  through wasi-libc's `malloc` (one heap), the C constructors run once at
-  startup, and the few WASI calls wasi-libc makes are answered in Rust
-  (console output, a clock, no files) instead of needing a WASI runtime.
+What mGBA's C needs in a browser (one heap via wasi-libc's `malloc`, its C
+constructors, answers to wasi-libc's WASI calls) lives in `mgba-sys`'s `wasm`
+module, linked in with the GBA core; nothing here sets it up.
 
-Adding a console: a core in `emuneko-core`, a `WebPad` layout for its button
-enum (and its grid in `index.html`), and a match arm in `game::open`.
+Adding a console: a core in `emuneko-core` (which `cores::open` picks up) and
+a grid for its pad in `index.html`.
 
 Build time: Cargo builds `emuneko-core` for `wasm32-unknown-unknown`;
 `mgba-sys` builds libmgba with clang for `wasm32-wasip1` and links it with

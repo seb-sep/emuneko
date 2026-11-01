@@ -23,18 +23,24 @@ git submodule update --init
 cargo build --release
 ```
 
-GBA support (the default `gba` cargo feature) builds mGBA from source, so it
-needs **cmake** (3.5+), **a C compiler** (clang or gcc) and **libclang** (for
-bindgen; on macOS the Xcode command line tools provide it, on Debian/Ubuntu
-install `libclang-dev`), plus the `crates/mgba-sys/mgba` submodule. Without
-them, build the NES-only binary, which needs only Rust:
+Each console is a cargo feature, `nes` and `gba`, both on by default; build
+with either or both. GBA builds mGBA from source, so it needs **cmake**
+(3.5+), **a C compiler** (clang or gcc) and **libclang** (for bindgen; on
+macOS the Xcode command line tools provide it, on Debian/Ubuntu install
+`libclang-dev`), plus the `crates/mgba-sys/mgba` submodule. Without them,
+build the NES-only binary, which needs only Rust:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release -p emuneko --no-default-features --features nes
 ```
 
-The first GBA build compiles mGBA (~15 s). `cargo test --workspace` also runs
-the sys crate's layout check.
+(`-p emuneko`, because cargo unifies features across a workspace build: with
+the browser app in the same build, GBA would come back.) The ROM of a
+console left out is refused with a message saying which feature it needs.
+
+The repo is one cargo workspace: the terminal app at the root, plus
+`crates/emuneko-core`, `crates/mgba-sys` and `web/`, sharing one
+`Cargo.lock` and `target/`. The first GBA build compiles mGBA (~15 s).
 
 ## Layout
 
@@ -47,22 +53,33 @@ frontends on top of it; neither knows which emulator is running.
 In the terminal app each layer has its own folder. `graphics/` and `audio/`
 see only the core's data types (`Frame`, `Samples`) and never each other.
 `input/` knows no consoles: it turns key events into the core's `PadState`,
-and each core brings its own button enum. The list of known consoles lives
-in `cores/mod.rs` (`CONSOLES`). Saves know no consoles or emulators either:
+and each core brings its own button enum. The consoles are
+`emuneko_core::rom::Console`; `cores/mod.rs` turns it into `consoles()`, the
+config's view of them. Saves know no consoles or emulators either:
 cores get a `Battery` and hand it their save memory. `config/` sits on top
 of `input/` and `graphics/`: it deserializes straight into their types
 (`Command`, each `PadButton` enum, `RendererMode`, `TransmitMode`), and
 neither of them knows about it. It knows no consoles either; callers hand it
-`cores::CONSOLES`.
+`cores::consoles()`.
+
+Both frontends open games the same way: `emuneko_core::cores::open` reads a
+ROM's console, opens the right core and hands it to the frontend's
+`WithCore` visitor, which is generic over `Core`. So nothing outside the core
+crate names a core, and adding a console touches the core crate (its core,
+its button enum, a `Console` variant) and nothing else, bar the terminal's
+default keys and the web pad's CSS.
 
 ```
 crates/emuneko-core/src/   (no terminal, audio device or browser code)
 ├── lib.rs
 ├── cores/
-│   ├── mod.rs         Core trait, VideoSpec, FrameOutput, status_line, visible
+│   ├── mod.rs         Core trait, VideoSpec (and crop), FrameOutput, status_line
+│   ├── open.rs        open(): the core for a ROM, handed to a WithCore visitor
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
 │   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
-│   ├── nes.rs         TetanesCore and NesButton
+│   ├── nes/
+│   │   ├── mod.rs        NesButton
+│   │   └── tetanes.rs    TetanesCore, `nes` feature
 │   └── gba/
 │       ├── mod.rs        GbaButton
 │       ├── gba_core.rs   GbaCore (mGBA behind the Core trait), `gba` feature
@@ -73,11 +90,11 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 ├── saves/
 │   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
 │   └── file.rs        FileStore: the .sav file, atomic writes
-├── rom.rs             console detection (extension / header), .zip reader, .sav path
+├── rom.rs             Console, console detection (extension / header), .zip reader, .sav path
 └── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
-crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm; `mgba/` is the submodule
+crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm (plus its browser glue); `mgba/` is the submodule
 src/                   the terminal app
-├── main.rs            CLI, console dispatch, run loop and --dump, generic over any Core
+├── main.rs            CLI, run loop and --dump, generic over any Core
 ├── cli.rs             `emuneko config validate|show|guide|init|edit`
 ├── named.rs           clap parser for Named enums
 ├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list
@@ -86,7 +103,7 @@ src/                   the terminal app
 │   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
 │   ├── bindings.rs    [commands] + [bind.<console>] → Keymap, generic over PadButton
 │   └── doc.rs         `config guide`, `config show` and the default file, generated from the docs
-├── cores/mod.rs       the console registry (CONSOLES) and each console's key map
+├── cores/mod.rs       consoles() for the config, and each console's default keys
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
 │   ├── halfblock.rs   ▀ truecolor renderer
@@ -263,17 +280,18 @@ the defaults you didn't touch. Otherwise a key bound twice is an error naming
 both lines. Ctrl-C always quits.
 
 How it's built: each console has a fixed button enum implementing `PadButton`
-(`NesButton` in `crates/emuneko-core/src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and
+(`NesButton` in `crates/emuneko-core/src/cores/nes/mod.rs`, whose `CONSOLE` is `"nes"`, and
 `GbaButton` in `crates/emuneko-core/src/cores/gba/mod.rs`, `"gba"`, with `l` and `r` besides the NES
 buttons), and its `[bind.<console>]` section deserializes straight into it, as
 `[commands]` does into `Command` and `[graphics]` into `RendererMode` and
 `TransmitMode`. An unknown button, command, key or value is a serde error with
 its line number. `src/config/bindings.rs` is generic: `Config::bindings::<B>()`
 parses only `B`'s section and resolves it into a key → action table, recording
-where each key came from for `config show`. `Config::check(cores::CONSOLES)`
+where each key came from for `config show`. `Config::check(cores::consoles())`
 runs that for every console, not just the running one, and rejects unknown
 section names (with their line). Adding a console means adding its enum and
-one `Console::of::<B>()` line in `cores::CONSOLES`; nothing under
+a `Console` variant in the core crate (`Console::with_buttons` maps it to the
+enum, and `consoles()` follows) plus its default keys; nothing under
 `src/input/` or `src/config/` changes, and the guide, `show` and the default
 file pick it up.
 
@@ -559,8 +577,8 @@ frames sent vs. skipped as unchanged).
 ### Tests
 
 ```sh
-cargo test                                         # unit tests, GBA save-ROM tests, tests/gba.rs (headless GBA: PNG, .sav, WAV)
-cargo test --workspace                             # also crates/mgba-sys's struct-layout check
+cargo test --workspace                             # everything: unit tests, GBA save-ROM tests, tests/gba.rs (headless GBA), mgba-sys's layout checks, web's native tests
+cargo test -p emuneko --no-default-features --features nes   # a one-console build (or --features gba)
 python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
 python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics (also takes a .gba)
 python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset

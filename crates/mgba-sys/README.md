@@ -12,8 +12,11 @@ core only, for emuneko.
 - For `wasm32` targets it builds mGBA's "Generic" (no OS) platform instead,
   with Homebrew clang for `wasm32-wasip1` against wasi-libc (`LLVM_PREFIX`,
   `WASI_SYSROOT` override where they are), and links wasi-libc in. `wasm.c`
-  stubs the one function that platform leaves out. The final binary still
-  has to answer wasi-libc's WASI imports; see `web/src/libc_glue.rs`.
+  stubs the one function that platform leaves out. `src/wasm.rs` (wasm32
+  only) does the rest a browser needs: it answers wasi-libc's WASI imports
+  in Rust (console output, a clock, no files), makes Rust allocate through
+  wasi-libc's `malloc` so there's one heap (the `libc-alloc` feature, on by
+  default), and `wasm::init()` runs the C constructors once.
 - The bindings are generated with the exact `C_DEFINES` cmake compiled mGBA
   with (read from `build/CMakeFiles/mgba.dir/flags.make`), because some of
   those defines are only on the command line, not in the generated `flags.h`,
@@ -23,6 +26,11 @@ core only, for emuneko.
 - `layout.c` is compiled with the same flags and records `sizeof`/`offsetof`
   for every struct field emuneko touches; `check_layout()` compares them with
   bindgen's layout, and `GbaCore::load` refuses to start on a mismatch.
+- That check compares bindgen with the C compiler under the same headers, so
+  it can't see headers that disagree with libmgba's own build (the
+  `flags.h` case above). `check_core()` covers that from the other side:
+  every `mCore` callback emuneko calls must be set in the core
+  `GBACoreCreate` returns, which `GbaCore::load` checks before calling any.
 
 Requirements: cmake 3.5+, a C compiler, libclang (for bindgen); for wasm,
 `brew install llvm wasi-libc`.
