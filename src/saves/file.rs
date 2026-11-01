@@ -46,7 +46,7 @@ impl SaveStore for FileStore {
 
 /// `<path>.tmp` with exactly `data`, fsynced, then renamed over `path`,
 /// then the directory fsynced so the rename itself is durable.
-fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);

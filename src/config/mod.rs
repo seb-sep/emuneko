@@ -222,8 +222,13 @@ pub fn commands() -> Vec<Knob> {
 
 /// `~/.emuneko/config.toml`.
 pub fn default_path() -> Option<PathBuf> {
+    Some(home_dir()?.join("config.toml"))
+}
+
+/// `~/.emuneko`: the config file and the game library (`roms/`).
+pub fn home_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".emuneko").join("config.toml"))
+    Some(PathBuf::from(home).join(".emuneko"))
 }
 
 impl Config {

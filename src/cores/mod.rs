@@ -107,6 +107,9 @@ pub fn status_line<C: Core>(core: &C) -> Option<String> {
         if s.failed {
             t.push_str(", WRITE FAILED");
         }
+        if !s.kept {
+            t.push_str(", not kept");
+        }
         t
     });
     match (save, core.status()) {

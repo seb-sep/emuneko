@@ -1,5 +1,7 @@
-//! Headless GBA tests on the committed flashcount homebrew: PNG dumps and a
-//! `.sav` that survives (and is read back by) the next run.
+//! Headless GBA tests on the committed flashcount homebrew, through the
+//! binary: PNG dumps, the library (`load`, `play`, `list`) and a `.sav` that
+//! survives (and is read back by) the next run, and detached play keeping
+//! nothing.
 #![cfg(feature = "gba")]
 
 use std::io::Read;
@@ -21,10 +23,14 @@ fn tmpdir(tag: &str) -> PathBuf {
     d
 }
 
-/// Run `--dump`, returning stderr; panics on failure.
+/// Run `--dump` on a ROM file (detached), returning stderr; panics on
+/// failure.
 fn dump(rom: &Path, png: &Path, extra: &[&str]) -> String {
-    let out = Command::new(EXE)
-        .arg(rom)
+    dump_with(Command::new(EXE).arg(rom), png, extra)
+}
+
+fn dump_with(cmd: &mut Command, png: &Path, extra: &[&str]) -> String {
+    let out = cmd
         .args(["--dump", "60", "--dump-size", "60x20", "--dump-png"])
         .arg(png)
         .args(extra)
@@ -34,6 +40,20 @@ fn dump(rom: &Path, png: &Path, extra: &[&str]) -> String {
     assert!(out.status.success(), "{err}");
     assert!(!out.stdout.is_empty());
     err
+}
+
+/// `emuneko <args>` with `home` as $HOME; returns (success, stdout, stderr).
+fn emuneko(home: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(EXE)
+        .env("HOME", home)
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 /// Decode our own PNG writer's output (8-bit RGB, filter 0) to rows of RGB.
@@ -81,24 +101,83 @@ fn yellow(p: &[u8]) -> bool {
 }
 
 #[test]
-fn flash64_save_round_trip() {
-    let dir = tmpdir("64");
-    let game = dir.join("fc.gba");
+fn library_load_play_list_round_trip() {
+    let dir = tmpdir("lib");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let game = dir.join("Flash Count.gba");
     std::fs::copy(rom("flashcount_64k.gba"), &game).unwrap();
+    let (ok, out, _) = emuneko(&home, &["list"]);
+    assert!(ok && out.contains("No games"), "{out}");
+    let (ok, out, err) = emuneko(&home, &["load", game.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("added Flash Count (gba)"), "{out}");
+    let folder = home.join(".emuneko/roms/gba/Flash Count");
+    assert!(folder.join("Flash Count.gba").is_file());
+    let (_, out, _) = emuneko(&home, &["load", game.to_str().unwrap()]);
+    assert!(
+        out.contains("already in the library as Flash Count"),
+        "{out}"
+    );
+    let (_, out, _) = emuneko(&home, &["ls"]);
+    assert_eq!(out.trim(), "gba  Flash Count  no save");
     for boot in 0..3 {
         let png = dir.join(format!("boot{boot}.png"));
-        let err = dump(&game, &png, &[]);
+        let err = dump_with(
+            Command::new(EXE).env("HOME", &home).args(["play", "flash"]),
+            &png,
+            &[],
+        );
         let want = if boot == 0 {
             "save flash 64K (from ROM ID)"
         } else {
             "save flash 64K (from .sav size)"
         };
-        assert!(err.contains(want), "{err}");
+        assert!(err.contains(want) && !err.contains("not kept"), "{err}");
         assert_eq!(bars(&png, 40, green), boot, "boot {boot}");
-        let sav = std::fs::read(dir.join("fc.sav")).unwrap();
+        let sav = std::fs::read(folder.join("Flash Count.sav")).unwrap();
         assert_eq!(sav.len(), 64 * 1024);
         assert_eq!(sav[0], boot as u8 + 1);
     }
+    let (_, out, _) = emuneko(&home, &["list"]);
+    assert!(out.starts_with("gba  Flash Count  save 64 KiB, "), "{out}");
+    assert!(
+        !dir.join("Flash Count.sav").exists(),
+        "nothing next to the source"
+    );
+    let (ok, _, err) = emuneko(&home, &["play", "zelda", "--dump", "1"]);
+    assert!(
+        !ok && err.contains("no game in the library matches"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_rom_file_plays_detached() {
+    let dir = tmpdir("detached");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let game = dir.join("fc.gba");
+    std::fs::copy(rom("flashcount_64k.gba"), &game).unwrap();
+    // A save next to the ROM is ignored too.
+    std::fs::write(dir.join("fc.sav"), vec![0x33; 64 * 1024]).unwrap();
+    for _ in 0..2 {
+        let png = dir.join("a.png");
+        let err = dump_with(Command::new(EXE).env("HOME", &home).arg(&game), &png, &[]);
+        assert!(
+            err.contains("save flash 64K (from ROM ID), not kept"),
+            "{err}"
+        );
+        assert_eq!(bars(&png, 40, green), 0, "always a fresh boot");
+    }
+    assert_eq!(
+        std::fs::read(dir.join("fc.sav")).unwrap(),
+        vec![0x33; 64 * 1024]
+    );
+    assert!(
+        !home.join(".emuneko").exists(),
+        "nothing added to the library"
+    );
 }
 
 #[test]

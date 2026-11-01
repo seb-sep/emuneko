@@ -28,6 +28,29 @@ pub trait SaveStore {
     fn store(&self, data: &[u8]) -> io::Result<()>;
     /// For messages, e.g. the file's path.
     fn name(&self) -> String;
+    /// Whether stored saves outlive the process.
+    fn is_kept(&self) -> bool {
+        true
+    }
+}
+
+/// No store: the game starts without a save, and what it saves lasts only
+/// until emuneko exits. For playing a ROM detached from the library.
+pub struct Detached;
+
+impl SaveStore for Detached {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn store(&self, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn name(&self) -> String {
+        "nowhere (detached)".into()
+    }
+    fn is_kept(&self) -> bool {
+        false
+    }
 }
 
 /// One game's battery save: the store, what's in it, and how writing it
@@ -94,6 +117,11 @@ impl Battery {
         *self.error.borrow_mut() = Some(msg);
     }
 
+    /// Whether saves outlive the process (see [`SaveStore::is_kept`]).
+    pub fn kept(&self) -> bool {
+        self.store.is_kept()
+    }
+
     /// The last failure, cleared by the next successful write.
     pub fn error(&self) -> Option<String> {
         self.error.borrow().clone()
@@ -121,6 +149,8 @@ pub struct SaveInfo {
     pub kind: String,
     /// The last write failed.
     pub failed: bool,
+    /// `false`: saves are dropped on exit ([`Detached`]).
+    pub kept: bool,
 }
 
 impl SaveInfo {
@@ -128,6 +158,7 @@ impl SaveInfo {
         SaveInfo {
             kind,
             failed: battery.error().is_some(),
+            kept: battery.kept(),
         }
     }
 }
@@ -242,6 +273,14 @@ mod tests {
         *mem.fail.borrow_mut() = None;
         assert!(b.persist(&[1]));
         assert_eq!(b.error(), None);
+    }
+
+    #[test]
+    fn detached_keeps_nothing() {
+        let b = Battery::open(Detached).unwrap();
+        assert!(!b.exists());
+        assert!(b.persist(&[1]));
+        assert!(!SaveInfo::of("x".into(), &b).kept);
     }
 
     #[test]

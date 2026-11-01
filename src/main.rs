@@ -4,6 +4,7 @@ mod config;
 mod cores;
 mod graphics;
 mod input;
+mod library;
 mod named;
 mod rom;
 mod saves;
@@ -33,8 +34,12 @@ const DUMP_RATE: u32 = 48_000;
 #[command(
     version,
     about = "emuneko: NES and Game Boy Advance emulator for the terminal (half-block or kitty graphics, with audio)",
-    after_help = "Run `emuneko config guide` for every config setting. To run a ROM file \
-                  literally named `config`, use `emuneko ./config`.",
+    after_help = "`emuneko ROM` plays a file detached: nothing is added to the library and \
+                  no save is read or written (unless --save is given). `emuneko load ROM` adds \
+                  it to ~/.emuneko/roms, then `emuneko play NAME` plays it with its save.\n\n\
+                  Run `emuneko config guide` for every config setting. To run a ROM file \
+                  literally named like a subcommand (`config`, `load`, `play`, `list`, `ls`), \
+                  use `emuneko ./NAME`.",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
     disable_help_subcommand = true
@@ -43,12 +48,39 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Sub>,
 
+    /// Path to a ROM to play detached: iNES (.nes), Game Boy Advance (.gba),
+    /// or a .zip containing one (the first .nes/.gba entry is used).
+    #[arg(required = true)]
+    rom: Option<PathBuf>,
+
     #[command(flatten)]
     args: Args,
 }
 
 #[derive(clap::Subcommand, Debug)]
 enum Sub {
+    /// Add ROMs (or zips) to the library, ~/.emuneko/roms/<console>/<game>/,
+    /// without playing them. A .sav next to a ROM is copied along.
+    Load {
+        /// ROM files or zips.
+        #[arg(required = true, value_name = "ROM")]
+        roms: Vec<PathBuf>,
+        /// Which console the ROMs are for, instead of guessing from the
+        /// extension.
+        #[arg(long, value_enum, value_name = "CONSOLE")]
+        console: Option<rom::Console>,
+    },
+    /// Play a game from the library, with its save. NAME can be part of the
+    /// name: every word must appear in it, ignoring case and punctuation.
+    Play {
+        #[arg(value_name = "NAME")]
+        name: String,
+        #[command(flatten)]
+        args: Args,
+    },
+    /// List the games in the library and their saves.
+    #[command(visible_alias = "ls")]
+    List,
     /// Validate, show, explain or create the config file
     /// (~/.emuneko/config.toml).
     Config(cli::ConfigCmd),
@@ -56,17 +88,14 @@ enum Sub {
 
 #[derive(clap::Args, Debug)]
 struct Args {
-    /// Path to a ROM: iNES (.nes), Game Boy Advance (.gba), or a .zip
-    /// containing one (the first .nes/.gba entry is used).
-    #[arg(required = true)]
-    rom: Option<PathBuf>,
-
-    /// Which console the ROM is for, instead of guessing from the extension.
+    /// Which console the ROM is for, instead of guessing from the extension
+    /// (with `play`: only look among that console's games).
     #[arg(long, value_enum, value_name = "CONSOLE")]
     console: Option<rom::Console>,
 
-    /// Battery save file to use instead of the default (the ROM's or zip's
-    /// path with a .sav extension). Only written if the game saves.
+    /// Battery save file to use. Default: none when playing a ROM file
+    /// (detached), the game's own .sav with `play`. Only written if the
+    /// game saves.
     #[arg(long, value_name = "PATH")]
     save: Option<PathBuf>,
 
@@ -149,18 +178,23 @@ struct Args {
     config: Option<PathBuf>,
 }
 
-impl Args {
-    fn rom(&self) -> &Path {
-        self.rom
-            .as_deref()
-            .expect("clap requires a ROM without a subcommand")
-    }
-}
-
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
-        None => play(&cli.args).map(|()| ExitCode::SUCCESS),
+        None => {
+            let rom = cli
+                .rom
+                .as_deref()
+                .expect("clap requires a ROM without a subcommand");
+            play(rom, cli.args.save.clone(), &cli.args).map(|()| ExitCode::SUCCESS)
+        }
+        Some(Sub::Play { name, args }) => {
+            let game = library::Library::open()?.lookup(&name, args.console)?;
+            let save = args.save.clone().unwrap_or_else(|| game.save());
+            play(&game.rom, Some(save), &args).map(|()| ExitCode::SUCCESS)
+        }
+        Some(Sub::Load { roms, console }) => load(&roms, console),
+        Some(Sub::List) => list(),
         Some(Sub::Config(mut cmd)) => match cmd.action.take() {
             Some(action) => cli::run(cmd, action),
             None => {
@@ -182,15 +216,15 @@ fn main() -> Result<ExitCode> {
     }
 }
 
-fn play(args: &Args) -> Result<()> {
-    let rom = rom::load(args.rom(), args.console)?;
-    // Same for every core: the battery save lives next to the ROM unless
-    // --save says otherwise; the core only ever sees the Battery.
-    let save = args
-        .save
-        .clone()
-        .unwrap_or_else(|| rom::save_path(args.rom()));
-    let battery = saves::Battery::open(saves::FileStore::new(save))?;
+/// Play the ROM at `path`, keeping its battery save in `save` (`None`: in
+/// memory only, gone on exit). Same for every core: the core only ever
+/// sees the Battery.
+fn play(path: &Path, save: Option<PathBuf>, args: &Args) -> Result<()> {
+    let rom = rom::load(path, args.console)?;
+    let battery = match save {
+        Some(p) => saves::Battery::open(saves::FileStore::new(p))?,
+        None => saves::Battery::open(saves::Detached)?,
+    };
     match rom.console {
         rom::Console::Nes => {
             anyhow::ensure!(args.bios.is_none(), "--bios only applies to GBA ROMs");
@@ -198,29 +232,98 @@ fn play(args: &Args) -> Result<()> {
                 .file
                 .is_none()
                 .then(|| (rom.name.as_str(), &rom.data[..]));
-            let mut core = cores::nes::TetanesCore::load(args.rom(), zipped, args.ntsc, battery)?;
+            let mut core = cores::nes::TetanesCore::load(path, zipped, args.ntsc, battery)?;
             drop(rom);
             start(&mut core, args)
         }
-        rom::Console::Gba => start_gba(rom, battery, args),
+        rom::Console::Gba => start_gba(path, rom, battery, args),
     }
 }
 
 #[cfg(feature = "gba")]
-fn start_gba(rom: rom::Rom, battery: saves::Battery, args: &Args) -> Result<()> {
+fn start_gba(path: &Path, rom: rom::Rom, battery: saves::Battery, args: &Args) -> Result<()> {
     anyhow::ensure!(!args.ntsc, "--ntsc only applies to NES ROMs");
     let mut core = cores::gba::GbaCore::load(rom.data, battery, args.bios.as_deref())
-        .with_context(|| format!("loading GBA ROM {}", args.rom().display()))?;
+        .with_context(|| format!("loading GBA ROM {}", path.display()))?;
     start(&mut core, args)
 }
 
 #[cfg(not(feature = "gba"))]
-fn start_gba(_: rom::Rom, _: saves::Battery, args: &Args) -> Result<()> {
+fn start_gba(path: &Path, _: rom::Rom, _: saves::Battery, _: &Args) -> Result<()> {
     anyhow::bail!(
         "{} is a Game Boy Advance ROM, but this emuneko was built without GBA support \
          (rebuild with the default `gba` feature)",
-        args.rom().display()
+        path.display()
     )
+}
+
+/// `emuneko load`: add each ROM to the library; keeps going past failures.
+fn load(roms: &[PathBuf], console: Option<rom::Console>) -> Result<ExitCode> {
+    let lib = library::Library::open()?;
+    let mut failed = false;
+    for path in roms {
+        let done = rom::load(path, console).and_then(|r| lib.import(&r, path));
+        match done {
+            Ok(i) if i.added => {
+                println!(
+                    "added {} ({}) in {}",
+                    i.game.name,
+                    i.game.console.dir_name(),
+                    i.game.dir.display()
+                );
+                if let Some(s) = i.copied_save {
+                    println!("  with its save, copied from {}", s.display());
+                }
+            }
+            Ok(i) => println!(
+                "{}: already in the library as {} ({})",
+                path.display(),
+                i.game.name,
+                i.game.console.dir_name()
+            ),
+            Err(e) => {
+                eprintln!("emuneko: {}: {e:#}", path.display());
+                failed = true;
+            }
+        }
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// `emuneko list`: one line per game: console, name, save.
+fn list() -> Result<ExitCode> {
+    let lib = library::Library::open()?;
+    let games = lib.games()?;
+    if games.is_empty() {
+        println!(
+            "No games in {} yet. Add one with `emuneko load <rom or zip>`.",
+            lib.root().display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let width = games
+        .iter()
+        .map(|g| g.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for g in &games {
+        let save = match std::fs::metadata(g.save()) {
+            Ok(m) => format!(
+                "save {}{}",
+                library::size(m.len()),
+                m.modified()
+                    .map(|t| format!(", {}", library::ago(t)))
+                    .unwrap_or_default()
+            ),
+            Err(_) => "no save".into(),
+        };
+        println!("{}  {:width$}  {save}", g.console.dir_name(), g.name);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn start<C: Core>(core: &mut C, args: &Args) -> Result<()> {

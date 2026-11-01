@@ -54,6 +54,7 @@ src/
 ├── cli.rs             `emuneko config validate|show|guide|init`
 ├── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 ├── rom.rs             console detection (extension / --console), .zip reader, .sav path
+├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list
 ├── saves/
 │   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
 │   └── file.rs        FileStore: the .sav file, atomic writes
@@ -272,10 +273,53 @@ the file's sections match the documented ones.
 ## Usage
 
 ```sh
-cargo run --release -- path/to/game.nes
-cargo run --release -- path/to/game.gba
-cargo run --release -- "path/to/Some Game (USA).zip"   # first .nes/.gba inside
+emuneko load "path/to/Some Game (USA).zip" game.nes   # add to the library
+emuneko list                                          # or `ls`
+emuneko play "some game"                              # play it, with its save
+emuneko path/to/game.gba                              # play a file detached
 ```
+
+(From a checkout, `cargo run --release -- <args>`.)
+
+### Library
+
+`emuneko load ROM...` sets games up in `~/.emuneko/roms`: one folder per
+game, per console, holding the ROM (extracted, if it came in a zip), its
+battery save, and `game.toml`:
+
+```
+~/.emuneko/roms/
+├── gba/Mega Man Zero (USA, Europe)/
+│   ├── Mega Man Zero (USA, Europe).gba
+│   ├── Mega Man Zero (USA, Europe).sav
+│   └── game.toml          name, ROM file, CRC32 and size, where it came from
+└── nes/Mega Man 2 (USA)/
+    ├── Mega Man 2 (USA).nes
+    └── game.toml
+```
+
+- **Names** come from the ROM's file name without the extension (the
+  entry's, for a zip), since iNES headers carry no title and No-Intro style
+  names are the best around. `/`, `\` and `:` become `-`. A different ROM
+  with a name that's taken gets `Name (2)`.
+- **Loading the same ROM again** (same console, CRC32, size and bytes, from
+  anywhere, under any name) says it's already there and changes nothing.
+- **An existing save** next to the source (`Game.zip` → `Game.sav`) is copied
+  into the new folder; the original is left alone.
+- **`emuneko play NAME`** finds the game ignoring case and punctuation: an
+  exact name first, then names containing the whole query (`megaman 2` →
+  `Mega Man 2 (USA)`, not `Mega Man Zero 2`), then names containing every
+  word. If that's still several games, it lists them; `--console` narrows
+  the search. All the play options below work with it.
+- **`emuneko list`** (`ls`) prints console, name and save (size and age).
+- The library is just folders: one added by hand (a ROM named after its
+  folder, or the only ROM in it) is found without `game.toml`.
+
+### Detached play
+
+`emuneko ROM` plays a file **detached**: nothing is added to the library,
+and no save is read or written; what the game saves lasts until you quit
+(the status line says `not kept`). `--save PATH` opts into a save file.
 
 The console comes from the extension: `.nes` → NES, `.gba` (or `.agb`) →
 GBA. For a `.zip`, the first `.nes` or `.gba` entry is used, read in memory
@@ -290,7 +334,8 @@ Options:
 
 - `--console nes|gba` — which console the ROM is for, instead of the
   extension (also picks the first entry of that console in a zip).
-- `--save PATH` — battery save file to use instead of the default (see
+- `--save PATH` — battery save file to use: with a ROM file, instead of
+  none; with `play`, instead of the game's own (see
   [Battery saves](#battery-saves)).
 - `--bios PATH` — GBA: boot a real GBA BIOS image (with the boot logo)
   instead of mGBA's built-in HLE BIOS (the default; no BIOS file needed).
@@ -325,13 +370,13 @@ Battery saves are the cartridge memory a game writes to keep progress (GBA
 SRAM, Flash and EEPROM; NES battery-backed PRG-RAM), as opposed to emulator
 snapshots. They work the same way for every core, through `src/saves/`:
 
-- **Where:** next to the ROM with the same stem and a `.sav` extension:
-  `Game.gba` → `Game.sav`, `Zelda.nes` → `Zelda.sav`, and for a zip, next to
-  the zip: `Game (USA).zip` → `Game (USA).sav`. `--save PATH` overrides it.
-  The file is the raw save memory, the format other emulators and flash carts
-  use, so existing saves can be dropped in.
-- **Who does what:** the frontend opens a `Battery` on a `FileStore` and
-  hands it to the core at load; the core reads the stored save from it and
+- **Where:** with `play`, in the game's library folder next to its ROM
+  (`<game>.sav`); detached, nowhere (the `Detached` store), unless
+  `--save PATH`. The file is the raw save memory, the format other
+  emulators and flash carts use, so existing saves can be dropped in.
+- **Who does what:** the frontend opens a `Battery` on a `FileStore` (or
+  `Detached`) and hands it to the core at load; the core reads the stored
+  save from it and
   gives it the save memory whenever that's consistent (the core knows when),
   and once more when it's dropped (on every path out: `q`/Esc, Ctrl-C, an
   error). Cores never see paths or files.

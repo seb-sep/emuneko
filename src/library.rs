@@ -1,0 +1,571 @@
+//! The game library: `~/.emuneko/roms/<console>/<game>/`, one folder per
+//! game holding its ROM (`<game>.nes`/`<game>.gba`, extracted if it came in
+//! a zip), its battery save (`<game>.sav`) and `game.toml` (name, ROM file,
+//! CRC32 and size, where it was imported from).
+//!
+//! A game's name is its ROM's file name without the extension (the entry's
+//! name for a zip, e.g. "Mega Man Zero (USA, Europe)"): iNES headers carry
+//! no title, and No-Intro style file names are the best names around. The
+//! library is just folders: one added by hand, without `game.toml`, is
+//! still found (by its ROM file, named after the folder).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::rom::{self, Console, Rom};
+use crate::saves::file::write_atomic;
+
+/// Metadata file in each game folder.
+const META: &str = "game.toml";
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct Meta {
+    /// Display name (also the folder's and files' name).
+    name: String,
+    /// ROM file in the folder.
+    rom: String,
+    /// CRC32 of the ROM, as 8 hex digits (with `size`, how a ROM being
+    /// imported is recognized as one already in the library).
+    crc32: String,
+    size: u64,
+    /// Where it was imported from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+}
+
+/// A game in the library.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Game {
+    pub console: Console,
+    pub name: String,
+    pub dir: PathBuf,
+    /// The ROM file.
+    pub rom: PathBuf,
+    /// `(crc32, size)`, if `game.toml` has them.
+    id: Option<(u32, u64)>,
+}
+
+impl Game {
+    /// The battery save: next to the ROM, same stem, `.sav`.
+    pub fn save(&self) -> PathBuf {
+        rom::save_path(&self.rom)
+    }
+}
+
+/// What [`Library::import`] did.
+pub struct Imported {
+    pub game: Game,
+    /// `false`: the ROM was already in the library.
+    pub added: bool,
+    /// A `.sav` next to the source that was copied into the game's folder.
+    pub copied_save: Option<PathBuf>,
+}
+
+pub struct Library {
+    root: PathBuf,
+}
+
+impl Library {
+    /// `~/.emuneko/roms`.
+    pub fn open() -> Result<Library> {
+        let home = crate::config::home_dir()
+            .context("$HOME isn't set, so there's no ~/.emuneko/roms library")?;
+        Ok(Library::at(home.join("roms")))
+    }
+
+    pub fn at(root: impl Into<PathBuf>) -> Library {
+        Library { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn console_dir(&self, c: Console) -> PathBuf {
+        self.root.join(c.dir_name())
+    }
+
+    /// Every game, by console then name. No library yet means no games.
+    pub fn games(&self) -> Result<Vec<Game>> {
+        let mut games = Vec::new();
+        for &console in Console::ALL {
+            let dir = self.console_dir(console);
+            let entries = match fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+            };
+            for entry in entries {
+                let path = entry?.path();
+                if path.is_dir()
+                    && let Some(g) = read_game(console, &path)?
+                {
+                    games.push(g);
+                }
+            }
+        }
+        games.sort_by_key(|g| (g.console.dir_name(), g.name.to_lowercase()));
+        Ok(games)
+    }
+
+    /// The library's copy of `rom`, if it has one.
+    pub fn find_rom(&self, rom: &Rom) -> Result<Option<Game>> {
+        let id = (crc32(&rom.data), rom.data.len() as u64);
+        for g in self
+            .games()?
+            .into_iter()
+            .filter(|g| g.console == rom.console)
+        {
+            let same_id = match g.id {
+                Some(gid) => gid == id,
+                // Added by hand: compare by size first, then hash.
+                None => fs::metadata(&g.rom).is_ok_and(|m| m.len() == id.1),
+            };
+            if same_id && fs::read(&g.rom).is_ok_and(|d| d == rom.data) {
+                return Ok(Some(g));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Add `rom` (read from `source`) to the library, unless it's already
+    /// there. A new game also gets the `.sav` next to `source`, if any.
+    pub fn import(&self, rom: &Rom, source: &Path) -> Result<Imported> {
+        if let Some(game) = self.find_rom(rom)? {
+            return Ok(Imported {
+                game,
+                added: false,
+                copied_save: None,
+            });
+        }
+        let base = game_name(rom, source);
+        let console_dir = self.console_dir(rom.console);
+        let (name, dir) = (1..)
+            .map(|n| {
+                let name = if n == 1 {
+                    base.clone()
+                } else {
+                    format!("{base} ({n})")
+                };
+                let dir = console_dir.join(&name);
+                (name, dir)
+            })
+            .find(|(_, dir)| !dir.exists())
+            .expect("some suffix is free");
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let rom_file = format!("{name}.{}", rom.console.extension());
+        let rom_path = dir.join(&rom_file);
+        write_atomic(&rom_path, &rom.data)
+            .with_context(|| format!("writing {}", rom_path.display()))?;
+        let meta = Meta {
+            name: name.clone(),
+            rom: rom_file,
+            crc32: format!("{:08x}", crc32(&rom.data)),
+            size: rom.data.len() as u64,
+            source: source.canonicalize().ok().map(|p| p.display().to_string()),
+        };
+        let meta_path = dir.join(META);
+        write_atomic(&meta_path, toml::to_string(&meta)?.as_bytes())
+            .with_context(|| format!("writing {}", meta_path.display()))?;
+        let game = Game {
+            console: rom.console,
+            name,
+            dir,
+            rom: rom_path,
+            id: Some((crc32(&rom.data), meta.size)),
+        };
+        let old_save = rom::save_path(source);
+        let copied_save = match fs::read(&old_save) {
+            Ok(d) => {
+                write_atomic(&game.save(), &d)
+                    .with_context(|| format!("copying {}", old_save.display()))?;
+                Some(old_save)
+            }
+            Err(_) => None,
+        };
+        Ok(Imported {
+            game,
+            added: true,
+            copied_save,
+        })
+    }
+
+    /// The one game `query` names, ignoring case and punctuation: an exact
+    /// name wins, then names containing the whole query ("megaman 2" →
+    /// "Mega Man 2 (USA)", not "Mega Man Zero 2"), then names containing
+    /// every word of it. `console` narrows the search.
+    pub fn lookup(&self, query: &str, console: Option<Console>) -> Result<Game> {
+        let games: Vec<Game> = self
+            .games()?
+            .into_iter()
+            .filter(|g| console.is_none_or(|c| g.console == c))
+            .collect();
+        let q = squash(query);
+        let words: Vec<String> = query.split_whitespace().map(squash).collect();
+        let tiers: [&dyn Fn(&str) -> bool; 3] = [
+            &|n| n == q,
+            &|n| !q.is_empty() && n.contains(q.as_str()),
+            &|n| !words.is_empty() && words.iter().all(|w| n.contains(w.as_str())),
+        ];
+        let hits: Vec<&Game> = tiers
+            .iter()
+            .map(|t| {
+                games
+                    .iter()
+                    .filter(|g| t(&squash(&g.name)))
+                    .collect::<Vec<_>>()
+            })
+            .find(|h| !h.is_empty())
+            .unwrap_or_default();
+        match hits.as_slice() {
+            [g] => Ok((*g).clone()),
+            [] if games.is_empty() => bail!(
+                "the library ({}) has no games yet; run `emuneko <rom or zip>` or \
+                 `emuneko add <rom or zip>` to add one",
+                self.root.display()
+            ),
+            [] => bail!("no game in the library matches {query:?} (see `emuneko list`)"),
+            many => bail!(
+                "{query:?} matches several games, be more specific{}:\n{}",
+                if console.is_none() && many.iter().any(|g| g.console != many[0].console) {
+                    " or pass --console"
+                } else {
+                    ""
+                },
+                many.iter()
+                    .map(|g| format!("  {} {}", g.console.dir_name(), g.name))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        }
+    }
+}
+
+/// A game folder: from `game.toml`, or else the ROM file named after the
+/// folder (or the only ROM in it). `None` if there's no ROM.
+fn read_game(console: Console, dir: &Path) -> Result<Option<Game>> {
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let meta_path = dir.join(META);
+    if let Ok(text) = fs::read_to_string(&meta_path) {
+        let meta: Meta =
+            toml::from_str(&text).with_context(|| format!("reading {}", meta_path.display()))?;
+        let id = u32::from_str_radix(&meta.crc32, 16)
+            .ok()
+            .map(|c| (c, meta.size));
+        return Ok(Some(Game {
+            console,
+            rom: dir.join(&meta.rom),
+            name: meta.name,
+            dir: dir.to_path_buf(),
+            id,
+        }));
+    }
+    let named = dir.join(format!("{folder}.{}", console.extension()));
+    let rom = if named.is_file() {
+        Some(named)
+    } else {
+        let mut roms: Vec<PathBuf> = fs::read_dir(dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(Console::from_name)
+                        == Some(console)
+            })
+            .collect();
+        roms.sort();
+        (roms.len() == 1).then(|| roms.remove(0))
+    };
+    Ok(rom.map(|rom| Game {
+        console,
+        name: folder,
+        dir: dir.to_path_buf(),
+        rom,
+        id: None,
+    }))
+}
+
+/// The name for a ROM read from `source`: the ROM's file name (the zip
+/// entry's, for a zip) without the extension, else the source's, made safe
+/// as a folder name.
+fn game_name(rom: &Rom, source: &Path) -> String {
+    // "Game.nes" → "Game", ".nes" → "" (not "nes", as file_stem has it).
+    let stem = |p: &Path| {
+        let n = p
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match n.rsplit_once('.') {
+            Some((s, _)) => s.to_string(),
+            None => n,
+        }
+    };
+    let mut name = safe_name(&stem(Path::new(&rom.name)));
+    if name.is_empty() {
+        name = safe_name(&stem(source));
+    }
+    if name.is_empty() {
+        name = "game".into();
+    }
+    name
+}
+
+/// `s` with path separators, `:` and control characters replaced, runs of
+/// spaces collapsed, and no leading dots or surrounding spaces; at most 120
+/// characters.
+fn safe_name(s: &str) -> String {
+    let mapped: String = s
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let collapsed = mapped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_start_matches('.').trim();
+    trimmed
+        .chars()
+        .take(120)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Lowercase letters and digits only, for forgiving name matching
+/// ("megaman zero" finds "Mega Man Zero (USA, Europe)").
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = flate2::Crc::new();
+    c.update(data);
+    c.sum()
+}
+
+/// "3 min ago", "5 h ago", "2 days ago" for `t`.
+pub fn ago(t: SystemTime) -> String {
+    let s = SystemTime::now()
+        .duration_since(t)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86400 => format!("{} h ago", s / 3600),
+        86400..172800 => "yesterday".into(),
+        _ => format!("{} days ago", s / 86400),
+    }
+}
+
+/// "512 B", "8 KiB", "1.5 MiB".
+pub fn size(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{} KiB", n.div_ceil(1024))
+    } else {
+        let m = n as f64 / (1024.0 * 1024.0);
+        if m.fract() == 0.0 {
+            format!("{m:.0} MiB")
+        } else {
+            format!("{m:.1} MiB")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("emuneko-lib-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn rom(console: Console, name: &str, data: &[u8]) -> Rom {
+        Rom {
+            console,
+            file: None,
+            name: name.into(),
+            data: data.to_vec(),
+        }
+    }
+
+    #[test]
+    fn import_makes_a_folder_per_game() {
+        let d = tmpdir("import");
+        let lib = Library::at(d.join("roms"));
+        assert_eq!(lib.games().unwrap(), vec![], "no library yet: no games");
+        let src = d.join("Mega Man Zero (USA, Europe).zip");
+        let r = rom(Console::Gba, "Mega Man Zero (USA, Europe).gba", b"gba rom");
+        let i = lib.import(&r, &src).unwrap();
+        assert!(i.added);
+        let g = &i.game;
+        assert_eq!(g.name, "Mega Man Zero (USA, Europe)");
+        assert_eq!(g.dir, d.join("roms/gba/Mega Man Zero (USA, Europe)"));
+        assert_eq!(fs::read(&g.rom).unwrap(), b"gba rom");
+        assert_eq!(g.save(), g.dir.join("Mega Man Zero (USA, Europe).sav"));
+        assert!(!g.save().exists());
+        assert_eq!(lib.games().unwrap(), vec![g.clone()]);
+    }
+
+    #[test]
+    fn the_same_rom_is_imported_once() {
+        let d = tmpdir("dedup");
+        let lib = Library::at(d.join("roms"));
+        let r = rom(Console::Nes, "Zelda.nes", b"nes rom");
+        let first = lib.import(&r, &d.join("a/Zelda.nes")).unwrap().game;
+        let again = lib.import(&r, &d.join("b/Other Name.nes")).unwrap();
+        assert!(!again.added);
+        assert_eq!(again.game, first);
+        assert_eq!(lib.games().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_different_rom_with_the_same_name_gets_a_suffix() {
+        let d = tmpdir("clash");
+        let lib = Library::at(d.join("roms"));
+        lib.import(&rom(Console::Nes, "Game.nes", b"one"), &d.join("Game.nes"))
+            .unwrap();
+        let two = lib
+            .import(
+                &rom(Console::Nes, "Game.nes", b"two"),
+                &d.join("x/Game.nes"),
+            )
+            .unwrap()
+            .game;
+        assert_eq!(two.name, "Game (2)");
+        assert_eq!(two.rom, d.join("roms/nes/Game (2)/Game (2).nes"));
+    }
+
+    #[test]
+    fn an_old_save_next_to_the_source_is_copied() {
+        let d = tmpdir("save");
+        let lib = Library::at(d.join("roms"));
+        fs::write(d.join("Game.sav"), b"progress").unwrap();
+        let i = lib
+            .import(&rom(Console::Gba, "Game.gba", b"rom"), &d.join("Game.zip"))
+            .unwrap();
+        assert_eq!(i.copied_save, Some(d.join("Game.sav")));
+        assert_eq!(fs::read(i.game.save()).unwrap(), b"progress");
+        assert!(d.join("Game.sav").exists(), "the original is left alone");
+    }
+
+    #[test]
+    fn folders_added_by_hand_are_found() {
+        let d = tmpdir("byhand");
+        let lib = Library::at(d.join("roms"));
+        let dir = d.join("roms/nes/Kirby");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kirby (usa).nes"), b"kirby").unwrap();
+        fs::create_dir_all(d.join("roms/nes/empty")).unwrap();
+        let games = lib.games().unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].name, "Kirby");
+        assert_eq!(games[0].save(), dir.join("kirby (usa).sav"));
+        let found = lib
+            .find_rom(&rom(Console::Nes, "k.nes", b"kirby"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.name, "Kirby");
+        assert!(
+            lib.find_rom(&rom(Console::Nes, "k.nes", b"other"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn lookup_is_forgiving_but_not_ambiguous() {
+        let d = tmpdir("lookup");
+        let lib = Library::at(d.join("roms"));
+        let err = lib.lookup("x", None).unwrap_err().to_string();
+        assert!(err.contains("no games yet"), "{err}");
+        for (c, n, data) in [
+            (Console::Gba, "Mega Man Zero (USA, Europe)", b"1"),
+            (Console::Gba, "Mega Man Zero 2 (USA)", b"2"),
+            (Console::Nes, "Mega Man 2 (USA)", b"3"),
+            (Console::Nes, "Tetris", b"4"),
+            (Console::Gba, "Tetris", b"5"),
+        ] {
+            let file = format!("{n}.{}", c.extension());
+            lib.import(&rom(c, &file, data), &d.join(&file)).unwrap();
+        }
+        let name = |q: &str, c| lib.lookup(q, c).map(|g| g.name);
+        assert_eq!(name("megaman 2", None).unwrap(), "Mega Man 2 (USA)");
+        assert_eq!(name("zero 2", None).unwrap(), "Mega Man Zero 2 (USA)");
+        assert!(
+            name("mega 2", None)
+                .unwrap_err()
+                .to_string()
+                .contains("several")
+        );
+        assert!(
+            name("2 usa", None)
+                .unwrap_err()
+                .to_string()
+                .contains("several")
+        );
+        assert_eq!(name("usa 2 zero", None).unwrap(), "Mega Man Zero 2 (USA)");
+        assert_eq!(
+            name("mega man zero (usa, europe)", None).unwrap(),
+            "Mega Man Zero (USA, Europe)"
+        );
+        let err = name("zero", None).unwrap_err().to_string();
+        assert!(err.contains("several") && err.contains("Zero 2"), "{err}");
+        assert!(!err.contains("--console"), "{err}");
+        let err = name("tetris", None).unwrap_err().to_string();
+        assert!(err.contains("--console"), "{err}");
+        let tetris = lib.lookup("tetris", Some(Console::Gba)).unwrap();
+        assert_eq!(
+            (tetris.console, tetris.name.as_str()),
+            (Console::Gba, "Tetris")
+        );
+        assert!(
+            name("zelda", None)
+                .unwrap_err()
+                .to_string()
+                .contains("no game")
+        );
+    }
+
+    #[test]
+    fn names_are_safe_folder_names() {
+        assert_eq!(
+            safe_name("Mega Man Zero (USA, Europe)"),
+            "Mega Man Zero (USA, Europe)"
+        );
+        assert_eq!(safe_name("a/b:c\\d"), "a-b-c-d");
+        assert_eq!(safe_name("..hidden  name\t"), "hidden name");
+        assert_eq!(safe_name(&"x".repeat(300)).len(), 120);
+        let r = rom(Console::Nes, ".nes", b"");
+        assert_eq!(game_name(&r, Path::new("/d/My Game.zip")), "My Game");
+        assert_eq!(game_name(&r, Path::new("/")), "game");
+    }
+
+    #[test]
+    fn sizes_and_ages_read_well() {
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size(8192), "8 KiB");
+        assert_eq!(size(8 << 20), "8 MiB");
+        assert_eq!(size(3 << 19), "1.5 MiB");
+        assert_eq!(ago(SystemTime::now()), "just now");
+        let h = SystemTime::now() - std::time::Duration::from_secs(3 * 3600 + 5);
+        assert_eq!(ago(h), "3 h ago");
+    }
+}

@@ -15,6 +15,24 @@ pub enum Console {
 }
 
 impl Console {
+    pub const ALL: &[Console] = &[Console::Nes, Console::Gba];
+
+    /// The console's folder in the library (`~/.emuneko/roms/<dir>`).
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Console::Nes => "nes",
+            Console::Gba => "gba",
+        }
+    }
+
+    /// The extension a ROM for this console gets in the library.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Console::Nes => "nes",
+            Console::Gba => "gba",
+        }
+    }
+
     /// The console a file name's extension belongs to.
     pub fn from_name(name: &str) -> Option<Console> {
         let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
@@ -38,7 +56,6 @@ pub struct Rom {
 
 /// The save file for `rom_path`: same directory and stem, `.sav` (for a
 /// zip, next to the zip).
-#[cfg_attr(not(feature = "gba"), allow(dead_code))]
 pub fn save_path(rom_path: &Path) -> PathBuf {
     rom_path.with_extension("sav")
 }
