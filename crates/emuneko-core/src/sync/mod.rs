@@ -24,6 +24,9 @@
 //! `If-None-Match: *` for a new object), so a write by another machine
 //! during a sync fails that upload instead of being overwritten.
 //!
+//! Stores that call themselves S3-compatible don't all do this, so
+//! [`check::check`] tries it on a new remote before the first sync there.
+//!
 //! [`plan`] is pure; [`scan`], [`listing`] and [`apply`] do the I/O through
 //! [`Files`] (the library) and [`Remote`] (the bucket), so the browser can
 //! reuse all of it. [`memory`] has in-memory versions of both for tests.
@@ -34,6 +37,7 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub mod check;
 pub mod memory;
 mod plan;
 mod state;
@@ -143,6 +147,9 @@ pub enum Put {
     /// Refused: the object isn't what [`Cond`] expected any more (S3's `412
     /// Precondition Failed`), so another machine wrote it meanwhile.
     Changed,
+    /// Refused: the data didn't match the MD5 sent with it (S3's
+    /// `BadDigest`), so it was damaged on the way.
+    Corrupt,
 }
 
 /// The bucket, as the same relative paths as [`Files`] (a frontend maps
@@ -159,6 +166,9 @@ pub trait Remote {
     /// Store `data` (whose MD5 is `md5`, for the store to check) if `cond`
     /// holds.
     fn put(&mut self, path: &str, data: &[u8], md5: Md5, cond: &Cond) -> Result<Put>;
+    /// Remove the object, if it's there (only [`check::check`] does, to
+    /// clean up after itself).
+    fn delete(&mut self, path: &str) -> Result<()>;
 }
 
 /// Whether `path` (relative to `roms/`) syncs: it's inside a game's folder
@@ -273,6 +283,7 @@ fn apply_one(
                     "changed in the bucket during the sync (another machine?); not \
                      overwriting it, sync again"
                 ),
+                Put::Corrupt => bail!("the upload was damaged on the way; sync again"),
             }
         }
         Action::Download { local } => {

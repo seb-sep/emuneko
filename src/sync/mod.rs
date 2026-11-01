@@ -185,6 +185,23 @@ fn sync_with(
     }
     let mut base = loaded.base;
 
+    // A bucket this machine hasn't synced with: make sure it does what
+    // sync relies on before trusting it with saves. Not on every sync.
+    if text.is_none() || loaded.other_remote.is_some() {
+        if cmd.dry_run {
+            println!(
+                "First sync with {location}: a real sync checks first that the bucket \
+                 supports what sync needs."
+            );
+        } else {
+            check_remote(remote, &location)?;
+            // Stamped now, so a sync that stops at a conflict doesn't check
+            // again.
+            write_atomic(state, base.to_json(&location).as_bytes())
+                .with_context(|| format!("writing {}", state.display()))?;
+        }
+    }
+
     println!("Syncing {} with {location}", files.path("").display());
     let local = sync::scan(files)?;
     let listed = sync::listing(remote)?;
@@ -227,6 +244,48 @@ fn sync_with(
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// [`sync::check::check`], printed; an error if sync mustn't go on.
+fn check_remote(remote: &mut dyn Remote, location: &str) -> Result<()> {
+    {
+        use std::io::Write as _;
+        print!("First sync with {location}: checking that it supports what sync needs... ");
+        let _ = std::io::stdout().flush();
+    }
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    );
+    let problems = sync::check::check(remote, &nonce)
+        .context("checking the bucket")?
+        .problems();
+    println!(
+        "{}",
+        if !problems.fatal.is_empty() {
+            "it doesn't"
+        } else if problems.warnings.is_empty() {
+            "ok"
+        } else {
+            "mostly"
+        }
+    );
+    for w in &problems.warnings {
+        eprintln!("warning: {w}");
+    }
+    if !problems.fatal.is_empty() {
+        let list: Vec<String> = problems.fatal.iter().map(|f| format!("  - {f}")).collect();
+        bail!(
+            "not syncing with {location}, because it isn't safe:\n{}\nNothing was copied. \
+             (This is checked the first time this machine syncs with a bucket.)",
+            list.join("\n")
+        );
+    }
+    Ok(())
 }
 
 /// One step's line: what, which file, why (and how it went).
@@ -368,12 +427,74 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Nothing under the check's scratch folder survives it.
+    fn no_scratch(remote: &mut dyn Remote) {
+        let left: Vec<String> = remote
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| p.starts_with(sync::check::DIR))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
     #[test]
     fn syncs_two_libraries_through_memory() {
-        round_trip(
-            &mut emuneko_core::sync::memory::MemoryRemote::default(),
-            "memory",
+        let mut r = emuneko_core::sync::memory::MemoryRemote::default();
+        round_trip(&mut r, "memory");
+        no_scratch(&mut r);
+    }
+
+    #[test]
+    fn checks_the_bucket_only_when_it_is_new() {
+        use emuneko_core::sync::Files;
+        use emuneko_core::sync::memory::MemoryRemote;
+        let root = tmp("check");
+        let lib = dir::Dir::new(root.join("lib"));
+        let state = root.join("sync.json");
+        lib.write("nes/Demo/demo.sav", b"1").unwrap();
+
+        // A bucket that overwrites regardless: refused, nothing copied,
+        // no sync.json.
+        let mut bad = MemoryRemote::default();
+        bad.ignores_conditions = true;
+        let e = sync_with(&lib, &mut bad, &state, &cmd(None, false)).unwrap_err();
+        assert!(format!("{e:#}").contains("isn't safe"), "{e:#}");
+        assert!(bad.objects.is_empty() && !state.exists());
+        // A dry run doesn't check (it writes nothing).
+        sync_with(&lib, &mut bad, &state, &cmd(None, true)).unwrap();
+        assert!(bad.objects.is_empty());
+
+        // A good one passes, and later syncs don't check again: the same
+        // bucket going bad afterwards isn't noticed.
+        let mut good = MemoryRemote::default();
+        sync_with(&lib, &mut good, &state, &cmd(None, false)).unwrap();
+        good.ignores_conditions = true;
+        lib.write("nes/Demo/demo.sav", b"2").unwrap();
+        assert_eq!(
+            sync_with(&lib, &mut good, &state, &cmd(None, false)).unwrap(),
+            ExitCode::SUCCESS
         );
+        // But a sync.json for another remote means a new bucket: checked.
+        let json = fs::read_to_string(&state)
+            .unwrap()
+            .replace("\"memory\"", "\"elsewhere\"");
+        fs::write(&state, json).unwrap();
+        assert!(sync_with(&lib, &mut good, &state, &cmd(None, false)).is_err());
+        no_scratch(&mut good);
+
+        // A conflict on the first sync still records that the bucket was
+        // checked.
+        let state2 = root.join("sync2.json");
+        let mut r = MemoryRemote::default();
+        r.set("nes/Demo/demo.sav", "other");
+        assert_eq!(
+            sync_with(&lib, &mut r, &state2, &cmd(None, false)).unwrap(),
+            ExitCode::FAILURE
+        );
+        assert!(state2.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Against a real S3 server, when one is given:
@@ -406,35 +527,20 @@ mod tests {
         );
         let mut s3 = s3::S3::new(endpoint, bucket, &prefix, &region, creds.clone()).unwrap();
 
-        // The store's conditional writes, which everything relies on.
-        use emuneko_core::sync::{Cond, Md5, Put};
-        let p = "gba/Race/race.sav";
-        let one = Md5::of(b"one");
-        let Put::Stored { etag } = s3.put(p, b"one", one, &Cond::Absent).unwrap() else {
-            panic!("first put refused");
-        };
+        // The store does everything sync relies on, and the check cleans
+        // up after itself.
+        let compat = emuneko_core::sync::check::check(&mut s3, "test").unwrap();
         assert_eq!(
-            Md5::from_etag(&etag),
-            Some(one),
-            "single-PUT ETag is the MD5"
+            compat,
+            emuneko_core::sync::check::Compat {
+                md5_etags: true,
+                refuses_existing: true,
+                refuses_stale: true,
+                checks_md5: true,
+                left_behind: None,
+            }
         );
-        assert_eq!(s3.put(p, b"one", one, &Cond::Absent).unwrap(), Put::Changed);
-        let two = Md5::of(b"two");
-        assert_eq!(
-            s3.put(p, b"two", two, &Cond::Matches("0".repeat(32)))
-                .unwrap(),
-            Put::Changed
-        );
-        assert!(matches!(
-            s3.put(p, b"two", two, &Cond::Matches(etag)).unwrap(),
-            Put::Stored { .. }
-        ));
-        assert_eq!(s3.get(p).unwrap().0, b"two");
-        // A body that doesn't match its Content-MD5 is refused.
-        assert!(
-            s3.put("gba/Race/bad.sav", b"two", one, &Cond::Absent)
-                .is_err()
-        );
+        no_scratch(&mut s3);
 
         let mut fresh =
             s3::S3::new(endpoint, bucket, &format!("{prefix}-sync"), &region, creds).unwrap();

@@ -85,20 +85,28 @@ impl S3 {
 /// The body of an error response, boiled down to S3's `<Code>` and
 /// `<Message>` when it has them.
 fn failure(what: &str, mut resp: Response<ureq::Body>) -> anyhow::Error {
-    let status = resp.status();
-    let body = resp
-        .body_mut()
+    let body = error_body(&mut resp);
+    failure_with(what, resp.status(), &body)
+}
+
+fn error_body(resp: &mut Response<ureq::Body>) -> String {
+    resp.body_mut()
         .with_config()
         .limit(64 << 10)
         .read_to_string()
-        .unwrap_or_default();
-    let tag = |t: &str| {
-        let open = format!("<{t}>");
-        let start = body.find(&open)? + open.len();
-        let end = body[start..].find(&format!("</{t}>"))? + start;
-        Some(body[start..end].to_owned())
-    };
-    let detail = match (tag("Code"), tag("Message")) {
+        .unwrap_or_default()
+}
+
+/// The text of `<tag>` in an error body.
+fn tag(body: &str, t: &str) -> Option<String> {
+    let open = format!("<{t}>");
+    let start = body.find(&open)? + open.len();
+    let end = body[start..].find(&format!("</{t}>"))? + start;
+    Some(body[start..end].to_owned())
+}
+
+fn failure_with(what: &str, status: StatusCode, body: &str) -> anyhow::Error {
+    let detail = match (tag(body, "Code"), tag(body, "Message")) {
         (Some(c), Some(m)) => format!("{c}: {m}"),
         (Some(c), None) => c,
         _ => body.trim().chars().take(300).collect(),
@@ -220,7 +228,7 @@ impl Remote for S3 {
             .insert(cond_header, cond_value.as_str());
         let url = action.sign(EXPIRES);
         let what = format!("uploading {key}");
-        let resp = self.send(
+        let mut resp = self.send(
             &what,
             self.agent
                 .put(url.as_str())
@@ -233,6 +241,29 @@ impl Remote for S3 {
                 etag: etag_of(&what, &resp)?,
             }),
             StatusCode::PRECONDITION_FAILED => Ok(Put::Changed),
+            status => {
+                let body = error_body(&mut resp);
+                match tag(&body, "Code").as_deref() {
+                    // InvalidDigest is for a malformed Content-MD5, which
+                    // ours never is; some stores use it for a mismatch.
+                    Some("BadDigest" | "InvalidDigest") => Ok(Put::Corrupt),
+                    _ => Err(failure_with(&what, status, &body)),
+                }
+            }
+        }
+    }
+
+    fn delete(&mut self, path: &str) -> Result<()> {
+        let key = self.key(path);
+        let url = self
+            .bucket
+            .delete_object(Some(&self.credentials), &key)
+            .sign(EXPIRES);
+        let what = format!("deleting {key}");
+        let resp = self.send(&what, self.agent.delete(url.as_str()).call())?;
+        match resp.status() {
+            // 404: already gone, which is the point.
+            StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::NOT_FOUND => Ok(()),
             _ => Err(failure(&what, resp)),
         }
     }

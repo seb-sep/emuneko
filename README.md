@@ -540,6 +540,17 @@ stamped with the bucket's URL. Pointed at a different bucket or prefix, it
 starts over and treats matching files as synced, rather than reading every
 file missing from the new bucket as deleted there.
 
+Not every "S3-compatible" store supports all of this, so the first sync
+with a bucket checks first. That's when `sync.json` is missing, or is
+stamped with another endpoint, bucket or prefix than the config's. It runs
+the conditional writes, the MD5 ETag and the `Content-MD5` check against a
+scratch object under `roms/.emuneko-check/`, which sync never lists, then
+deletes the object, so the access key needs delete permission too. If the
+conditional writes don't hold, it refuses to sync, because machines could
+overwrite each other's saves. The other two only warn. Later syncs with the
+same bucket skip the check, and a dry run doesn't check, since it writes
+nothing.
+
 Requests are SigV4-signed and path-style
 (`<endpoint>/<bucket>/<key>`), which R2, S3, MinIO, Garage, Ceph and the like
 all accept. Listings are read leniently: some stores leave out ETags, and
@@ -675,9 +686,8 @@ in the config selecting the renderer and transmission, with `--renderer` /
 dir, so a real `~/.emuneko/config.toml` doesn't affect them.
 
 The S3 test runs only when `EMUNEKO_TEST_S3` is set, and it works with any
-S3-compatible store. It writes under a fresh prefix. It checks that the
-ETag is the MD5, that conditional writes refuse stale and duplicate uploads,
-and that a bad `Content-MD5` is refused. Then it syncs two libraries both
+S3-compatible store. It writes under a fresh prefix. It requires the
+store to pass the first-sync check completely and leave nothing behind. Then it syncs two libraries both
 ways, including a conflict. To run it locally,
 `cargo install s3s-fs --version 0.14.1 --features binary` (newer versions
 need a newer Rust), then

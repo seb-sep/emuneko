@@ -47,14 +47,22 @@ impl Files for MemoryFiles {
     }
 }
 
-/// A bucket in memory, with S3's conditional writes. ETags are the MD5,
-/// like a single-part upload, or with `opaque`, a counter, like multipart
-/// ones (so nothing can be matched by content).
+/// A bucket in memory, with S3's conditional writes and `Content-MD5`
+/// check. ETags are the MD5, like a single-part upload, or with `opaque`, a
+/// counter, like multipart ones (so nothing can be matched by content). The
+/// `ignores_*` and `refuses_deletes` switches make it a lesser store, for
+/// [`check`](super::check).
 #[derive(Default)]
 pub struct MemoryRemote {
     /// Path → (contents, ETag).
     pub objects: BTreeMap<String, (Vec<u8>, String)>,
     pub opaque: bool,
+    /// Store regardless of [`Cond`].
+    pub ignores_conditions: bool,
+    /// Store data that doesn't match its MD5.
+    pub ignores_md5: bool,
+    /// Fail every delete.
+    pub refuses_deletes: bool,
     writes: u64,
     /// Runs before each put, e.g. to race another machine's write.
     #[allow(clippy::type_complexity)]
@@ -123,21 +131,29 @@ impl Remote for MemoryRemote {
         if let Some(f) = &mut self.before_put {
             f(&mut self.objects);
         }
-        if Md5::of(data) != md5 {
-            bail!("{path}: BadDigest");
+        if Md5::of(data) != md5 && !self.ignores_md5 {
+            return Ok(Put::Corrupt);
         }
         let current = self.objects.get(path).map(|(_, e)| e.as_str());
         let ok = match cond {
             Cond::Absent => current.is_none(),
             Cond::Matches(e) => current == Some(e.as_str()),
         };
-        if !ok {
+        if !ok && !self.ignores_conditions {
             return Ok(Put::Changed);
         }
         let etag = self.etag(data);
         self.objects
             .insert(path.into(), (data.into(), etag.clone()));
         Ok(Put::Stored { etag })
+    }
+
+    fn delete(&mut self, path: &str) -> Result<()> {
+        if self.refuses_deletes {
+            bail!("{path}: AccessDenied");
+        }
+        self.objects.remove(path);
+        Ok(())
     }
 }
 
