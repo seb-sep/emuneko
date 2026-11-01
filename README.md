@@ -90,6 +90,11 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 ├── saves/
 │   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
 │   └── file.rs        FileStore: the .sav file, atomic writes
+├── sync/
+│   ├── mod.rs         Files/Remote traits, MD5/ETag, scan, apply (with checks)
+│   ├── plan.rs        the three-way plan: upload, download, record, conflict; --prefer
+│   ├── state.rs       sync.json: the base, nested by console and game, stamped with the remote
+│   └── memory.rs      in-memory Files and Remote, and two-machine tests
 ├── rom.rs             Console, console detection (extension / header), .zip reader, .sav path
 └── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm (plus its browser glue); `mgba/` is the submodule
@@ -103,6 +108,11 @@ src/                   the terminal app
 │   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
 │   ├── bindings.rs    [commands] + [bind.<console>] → Keymap, generic over PadButton
 │   └── doc.rs         `config guide`, `config show` and the default file, generated from the docs
+├── sync/
+│   ├── mod.rs         `emuneko sync`: credentials, report, conflicts, sync.json
+│   ├── s3.rs          the bucket over S3 (rusty-s3 signing, ureq)
+│   ├── listing.rs     lenient ListObjectsV2 reader
+│   └── dir.rs         the library folder as Files
 ├── cores/mod.rs       consoles() for the config, and each console's default keys
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
@@ -474,6 +484,69 @@ reloads, growth, a crash right after a save, write failures, save states and
 the RTC block. The NES battery tests in `crates/emuneko-core/src/cores/nes.rs` build a tiny
 counter ROM in the test itself.
 
+## Sync
+
+`emuneko sync` keeps the library in an S3-compatible bucket (Cloudflare R2,
+AWS S3, or anything else that speaks the S3 API), so the same games and
+saves are on every machine. It runs only when asked; nothing syncs in the
+background.
+
+```toml
+# ~/.emuneko/config.toml
+[sync]
+endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+bucket = "emuneko"
+prefix = ""       # objects are <prefix>/roms/<console>/<game>/<file>
+region = "auto"   # R2; other stores want their own, such as "us-east-1"
+```
+
+```toml
+# ~/.emuneko/credentials.toml (chmod 600), or EMUNEKO_SYNC_ACCESS_KEY_ID /
+# EMUNEKO_SYNC_SECRET_ACCESS_KEY in the environment
+[sync]
+access_key_id = "..."
+secret_access_key = "..."
+```
+
+```sh
+emuneko sync --dry-run          # show what would be copied, copy nothing
+emuneko sync                    # copy both ways
+emuneko sync --prefer local     # ...settling conflicts with the copies here (or remote)
+```
+
+Everything under the per-game folders is synced: ROMs, `.sav` files and
+`game.toml`. Hidden files and `.tmp` files are not. Each file is compared by
+MD5, which is also a single-PUT object's ETag on R2 and S3, so the bucket is
+never downloaded just to compare. `~/.emuneko/sync.json` is the base: what
+each file was at the last sync, nested by console and game. Against it:
+
+- If only one side changed a file since the last sync, that side's copy is
+  copied over.
+- If both changed it to the same content, it's recorded as synced.
+- If both changed it differently, it's a conflict. Nothing at all is copied,
+  the conflicts are listed and the command exits 1. Rerun it with
+  `--prefer local` or `--prefer remote`.
+- A file on only one side gets copied to the other. Deletions aren't synced
+  yet, so a file deleted on one side comes back from the other.
+
+Uploads are conditional (`If-None-Match: *` for new files, `If-Match` on the
+last known ETag otherwise), so another machine's write between the listing
+and the upload fails the upload instead of being overwritten. They carry
+`Content-MD5`, so a corrupted upload is refused. Downloads are checked
+against the ETag and written atomically, and a download is refused if the
+local file changed after the plan was made (a game still running, say). An
+upload sends the file as it is at that moment and records exactly that. `sync.json` is
+stamped with the bucket's URL. Pointed at a different bucket or prefix, it
+starts over and treats matching files as synced, rather than reading every
+file missing from the new bucket as deleted there.
+
+Requests are SigV4-signed and path-style
+(`<endpoint>/<bucket>/<key>`), which R2, S3, MinIO, Garage, Ceph and the like
+all accept. Listings are read leniently: some stores leave out ETags, and
+those objects get a HEAD instead. The engine (`emuneko_core::sync`) is pure:
+it plans against `Files` and `Remote` traits and has no I/O of its own, so
+the browser app can sync through the same code later.
+
 ## Audio
 
 `src/audio/`. We open the default output device with its default config
@@ -579,6 +652,9 @@ frames sent vs. skipped as unchanged).
 ```sh
 cargo test --workspace                             # everything: unit tests, GBA save-ROM tests, tests/gba.rs (headless GBA), mgba-sys's layout checks, web's native tests
 cargo test -p emuneko --no-default-features --features nes   # a one-console build (or --features gba)
+EMUNEKO_TEST_S3=http://127.0.0.1:8014/emuneko-test EMUNEKO_TEST_S3_REGION=us-east-1 \
+  EMUNEKO_SYNC_ACCESS_KEY_ID=testkey EMUNEKO_SYNC_SECRET_ACCESS_KEY=testsecret \
+  cargo test -p emuneko syncs_two_libraries_through_s3   # sync against a real S3 server
 python3 tools/pty_input_test.py path/to/game.nes     # end-to-end input, in a pseudo-terminal
 python3 tools/pty_kitty_test.py path/to/game.nes     # end-to-end kitty graphics (also takes a .gba)
 python3 tools/pty_audio_test.py path/to/game.nes 10  # live audio: queue level, fps, pause/reset
@@ -597,6 +673,17 @@ objects, half-block fallback when the query isn't answered, and `[graphics]`
 in the config selecting the renderer and transmission, with `--renderer` /
 `--kitty-transmit` overriding it. All three pty tests set `HOME` to a temp
 dir, so a real `~/.emuneko/config.toml` doesn't affect them.
+
+The S3 test runs only when `EMUNEKO_TEST_S3` is set, and it works with any
+S3-compatible store. It writes under a fresh prefix. It checks that the
+ETag is the MD5, that conditional writes refuse stale and duplicate uploads,
+and that a bad `Content-MD5` is refused. Then it syncs two libraries both
+ways, including a conflict. To run it locally,
+`cargo install s3s-fs --version 0.14.1 --features binary` (newer versions
+need a newer Rust), then
+`mkdir -p /tmp/s3/emuneko-test && s3s-fs --host 127.0.0.1 --access-key testkey --secret-key testsecret /tmp/s3`.
+For R2, use `EMUNEKO_TEST_S3=https://<account-id>.r2.cloudflarestorage.com/<bucket>`
+with an R2 API token's keys and leave out the region (`auto` is the default).
 
 `pty_audio_test.py` runs with `--volume 0` by default (real stream, no
 sound), samples the status line for 10 s, and checks emu fps ≈ 60, the queue

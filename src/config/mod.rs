@@ -9,6 +9,10 @@
 //! [graphics]
 //! renderer = "halfblock"   # auto | halfblock | kitty
 //!
+//! [sync]            # `emuneko sync`, off until endpoint and bucket are set
+//! endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+//! bucket = "emuneko"
+//!
 //! [bind.<console>]   # one per console
 //! a = ["x", "k"]      # a list of keys...
 //! start = "enter"     # ...or a single key
@@ -59,6 +63,14 @@ const GRAPHICS_DOC: &str = "\
 Video output. The matching command-line flags override these.
 ";
 
+/// `[sync]`'s doc.
+const SYNC_DOC: &str = "\
+Library sync with a bucket on Cloudflare R2 (or any S3-compatible store),
+for `emuneko sync`. It's off until endpoint and bucket are set. The access
+key never goes here: put it in ~/.emuneko/credentials.toml or the
+environment (see `emuneko sync --help`).
+";
+
 /// `[bind]`'s doc.
 const BIND_DOC: &str = "\
 Pads, one section per console. Only the running console's section is
@@ -69,6 +81,7 @@ used, but all of them are checked.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("commands", Command::DOC),
     ("graphics", GRAPHICS_DOC),
+    ("sync", SYNC_DOC),
     ("bind", BIND_DOC),
 ];
 
@@ -89,6 +102,7 @@ pub struct Config {
     /// `[bind.<console>]` section names, each with its line.
     consoles: Vec<(String, usize)>,
     graphics: Graphics,
+    sync: Sync,
 }
 
 /// `[graphics]`: each value the file sets, with its line.
@@ -98,13 +112,32 @@ pub struct Graphics {
     pub kitty_transmit: Option<(TransmitMode, usize)>,
 }
 
+/// `[sync]`: each value the file sets, with its line.
+#[derive(Default, Debug, Clone)]
+pub struct Sync {
+    pub endpoint: Option<(String, usize)>,
+    pub bucket: Option<(String, usize)>,
+    pub prefix: Option<(String, usize)>,
+    pub region: Option<(String, usize)>,
+}
+
 /// The file as serde sees it, minus the pads.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Raw {
     commands: BTreeMap<Spanned<Command>, Keys>,
     graphics: RawGraphics,
+    sync: RawSync,
     bind: BTreeMap<Spanned<String>, IgnoredAny>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawSync {
+    endpoint: Option<Spanned<String>>,
+    bucket: Option<Spanned<String>>,
+    prefix: Option<Spanned<String>>,
+    region: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -156,6 +189,62 @@ fn named<T: Named>(v: Option<(T, usize)>) -> Option<(&'static str, usize)> {
 pub const GRAPHICS: &[Setting] = &[
     Setting::of::<RendererMode>("renderer", |g| named(g.renderer)),
     Setting::of::<TransmitMode>("kitty_transmit", |g| named(g.kitty_transmit)),
+];
+
+/// One `[sync]` key. Its values are free-form strings, so unlike
+/// [`Setting`] it has an example instead of a list of values.
+pub struct SyncKey {
+    pub key: &'static str,
+    pub doc: &'static str,
+    /// `None`: no default; sync is off until it's set.
+    pub default: Option<&'static str>,
+    /// What a value looks like, for keys without a default.
+    pub example: &'static str,
+    /// The file's value and its line, if set.
+    pub get: fn(&Sync) -> Option<(&str, usize)>,
+}
+
+fn sync_get(v: &Option<(String, usize)>) -> Option<(&str, usize)> {
+    v.as_ref().map(|(s, l)| (s.as_str(), *l))
+}
+
+/// Every `[sync]` key, in file order.
+pub const SYNC: &[SyncKey] = &[
+    SyncKey {
+        key: "endpoint",
+        doc: "\
+The bucket's S3 API endpoint. For R2 it's
+https://<account-id>.r2.cloudflarestorage.com, with the account ID from
+the R2 overview page in the Cloudflare dashboard.",
+        default: None,
+        example: "https://<account-id>.r2.cloudflarestorage.com",
+        get: |s| sync_get(&s.endpoint),
+    },
+    SyncKey {
+        key: "bucket",
+        doc: "The bucket's name.",
+        default: None,
+        example: "emuneko",
+        get: |s| sync_get(&s.bucket),
+    },
+    SyncKey {
+        key: "prefix",
+        doc: "\
+Where in the bucket the library goes: objects are named
+<prefix>/roms/<console>/<game>/<file>. Empty puts roms/ at the top.",
+        default: Some(""),
+        example: "",
+        get: |s| sync_get(&s.prefix),
+    },
+    SyncKey {
+        key: "region",
+        doc: "\
+The region requests are signed for. R2 takes \"auto\"; other stores want
+their own, such as \"us-east-1\".",
+        default: Some("auto"),
+        example: "",
+        get: |s| sync_get(&s.region),
+    },
 ];
 
 // --------------------------------------------------------------------------
@@ -258,6 +347,7 @@ impl Config {
             .collect();
         consoles.sort_by_key(|c| c.1);
         let g = raw.graphics;
+        let s = raw.sync;
         Ok(Config {
             text: text.to_owned(),
             commands: bindings::entries(text, raw.commands),
@@ -265,6 +355,12 @@ impl Config {
             graphics: Graphics {
                 renderer: g.renderer.map(|s| at(text, s)),
                 kitty_transmit: g.kitty_transmit.map(|s| at(text, s)),
+            },
+            sync: Sync {
+                endpoint: s.endpoint.map(|v| at(text, v)),
+                bucket: s.bucket.map(|v| at(text, v)),
+                prefix: s.prefix.map(|v| at(text, v)),
+                region: s.region.map(|v| at(text, v)),
             },
         })
     }
@@ -278,6 +374,11 @@ impl Config {
         self.graphics.renderer.map(|(v, _)| v)
     }
 
+    /// `[sync]`, as the file has it.
+    pub fn sync(&self) -> &Sync {
+        &self.sync
+    }
+
     /// `[graphics] kitty_transmit`, if set.
     pub fn kitty_transmit(&self) -> Option<TransmitMode> {
         self.graphics.kitty_transmit.map(|(v, _)| v)
@@ -289,6 +390,7 @@ impl Config {
     pub fn problems(&self, consoles: &[Console]) -> Vec<anyhow::Error> {
         let names: Vec<&str> = consoles.iter().map(|c| c.name).collect();
         let mut out = self.unknown_consoles(&names);
+        out.extend(self.sync_problems());
         for c in consoles {
             if let Err(e) = (c.bindings)(self) {
                 out.push(e);
@@ -303,6 +405,37 @@ impl Config {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// `[sync]` values that can't work: an endpoint that isn't an http(s)
+    /// URL, an empty bucket, or only one of the two.
+    fn sync_problems(&self) -> Vec<anyhow::Error> {
+        let s = &self.sync;
+        let mut out = Vec::new();
+        if let Some((e, line)) = &s.endpoint
+            && !(e.starts_with("https://") || e.starts_with("http://"))
+        {
+            out.push(anyhow!(
+                "sync.endpoint (line {line}) must be an http:// or https:// URL, not {e:?}"
+            ));
+        }
+        if let Some((b, line)) = &s.bucket
+            && (b.is_empty() || b.contains('/'))
+        {
+            out.push(anyhow!(
+                "sync.bucket (line {line}) must be a bucket name, not {b:?}"
+            ));
+        }
+        match (&s.endpoint, &s.bucket) {
+            (Some((_, line)), None) => out.push(anyhow!(
+                "sync.endpoint is set (line {line}) but sync.bucket isn't; sync needs both"
+            )),
+            (None, Some((_, line))) => out.push(anyhow!(
+                "sync.bucket is set (line {line}) but sync.endpoint isn't; sync needs both"
+            )),
+            _ => {}
+        }
+        out
     }
 
     /// One error per `[bind.<console>]` section not in `known`.
@@ -391,6 +524,33 @@ mod tests {
     }
 
     #[test]
+    fn sync_settings() {
+        let cfg = Config::parse(
+            "[sync]\nendpoint = \"https://a.r2.cloudflarestorage.com\"\nbucket = \"emu\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.sync().bucket, Some(("emu".into(), 3)));
+        assert!(cfg.problems(TOY).is_empty());
+        let problems = |t: &str| -> Vec<String> {
+            let cfg = Config::parse(t).unwrap();
+            cfg.problems(TOY).iter().map(|e| e.to_string()).collect()
+        };
+        let p = problems("[sync]\nendpoint = \"a.r2.cloudflarestorage.com\"\nbucket = \"a/b\"\n");
+        assert!(
+            p[0].contains("http:// or https://") && p[0].contains("line 2"),
+            "{p:?}"
+        );
+        assert!(p[1].contains("sync.bucket (line 3)"), "{p:?}");
+        let p = problems("[sync]\nbucket = \"emu\"\n");
+        assert!(p[0].contains("sync.endpoint isn't"), "{p:?}");
+        let e = format!(
+            "{:#}",
+            Config::parse("[sync]\nsecret = \"x\"\n").unwrap_err()
+        );
+        assert!(e.contains("unknown field `secret`"), "{e}");
+    }
+
+    #[test]
     fn check_consoles() {
         let cfg = Config::parse("[commands]\n\n[bind.toy]\n[bind.zap]\n").unwrap();
         assert!(cfg.unknown_consoles(&["zap", "toy"]).is_empty());
@@ -445,6 +605,18 @@ mod tests {
 
         let keys: Vec<&str> = GRAPHICS.iter().map(|s| s.key).collect();
         assert_eq!(serde_fields::<RawGraphics>(), keys);
+        let keys: Vec<&str> = SYNC.iter().map(|s| s.key).collect();
+        assert_eq!(serde_fields::<RawSync>(), keys);
+        for k in SYNC {
+            assert!(!k.doc.trim().is_empty(), "sync.{}", k.key);
+            assert!(
+                k.default.is_some() || !k.example.is_empty(),
+                "sync.{}",
+                k.key
+            );
+            let cfg = Config::parse(&format!("[sync]\n{} = \"x\"\n", k.key)).unwrap();
+            assert_eq!((k.get)(cfg.sync()), Some(("x", 2)));
+        }
         for s in GRAPHICS {
             assert!(!s.doc.trim().is_empty(), "graphics.{}", s.key);
             let values = (s.values)();

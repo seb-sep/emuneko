@@ -51,6 +51,24 @@ renderer = "auto"
 #   "direct"  zlib + base64 inline in the escape codes; works over SSH.
 kitty_transmit = "auto"
 
+# Library sync with a bucket on Cloudflare R2 (or any S3-compatible store),
+# for `emuneko sync`. It's off until endpoint and bucket are set. The access
+# key never goes here: put it in ~/.emuneko/credentials.toml or the
+# environment (see `emuneko sync --help`).
+[sync]
+# The bucket's S3 API endpoint. For R2 it's
+# https://<account-id>.r2.cloudflarestorage.com, with the account ID from
+# the R2 overview page in the Cloudflare dashboard.
+# endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+# The bucket's name.
+# bucket = "emuneko"
+# Where in the bucket the library goes: objects are named
+# <prefix>/roms/<console>/<game>/<file>. Empty puts roms/ at the top.
+prefix = ""
+# The region requests are signed for. R2 takes "auto"; other stores want
+# their own, such as "us-east-1".
+region = "auto"
+
 # Pads, one section per console. Only the running console's section is
 # used, but all of them are checked.
 #

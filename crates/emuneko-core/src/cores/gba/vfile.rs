@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(vf.seek(0, clib::SEEK_CUR), 6);
         vf.seek(0, clib::SEEK_SET);
         assert_eq!(vf.read(10), [1, 2, 0xFF, 0xFF, 5, 6]);
-        assert_eq!(vf.read(10), []);
+        assert_eq!(vf.read(10), Vec::<u8>::new());
         assert!(vf.close());
     }
 

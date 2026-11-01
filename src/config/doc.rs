@@ -13,7 +13,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::bindings::defaults_minus;
-use super::{Binding, Config, Console, GRAPHICS, RULES, commands, section_doc};
+use super::{Binding, Config, Console, GRAPHICS, RULES, SYNC, commands, section_doc};
 use crate::input::keys::{KEY_NAME_HELP, PhysKey, named_keys};
 use emuneko_core::named::doc_lines;
 
@@ -141,6 +141,22 @@ fn body(cfg: &Config, consoles: &[Console], marks: bool) -> Result<String> {
     }
 
     out.push('\n');
+    comment(&mut out, &clean(section_doc("sync")));
+    out.push_str("[sync]\n");
+    for k in SYNC {
+        comment(&mut out, &clean(k.doc));
+        match ((k.get)(cfg.sync()), k.default) {
+            (Some((v, line)), _) => entry(&mut out, k.key, &quote(v), mark(from_line(Some(line)))),
+            (None, Some(d)) => entry(&mut out, k.key, &quote(d), mark("default".into())),
+            // No default: an example, commented out, so the file stays valid.
+            (None, None) => {
+                let unset = marks.then(|| "unset, so sync is off".to_owned());
+                entry(&mut out, &format!("# {}", k.key), &quote(k.example), unset);
+            }
+        }
+    }
+
+    out.push('\n');
     comment(&mut out, &clean(section_doc("bind")));
     for (i, (c, bs)) in per.iter().enumerate() {
         if i > 0 {
@@ -213,6 +229,21 @@ flags override the file, which overrides the defaults.
             }
         }
         out.push('\n');
+    }
+
+    heading(&mut out, "[sync]");
+    paragraph(&mut out, &clean(section_doc("sync")));
+    for k in SYNC {
+        match k.default {
+            Some(d) => knob(&mut out, k.key, &quote(d), k.doc),
+            None => {
+                writeln!(out, "  {} = {}    (no default)", k.key, quote(k.example)).unwrap();
+                for l in doc_lines(k.doc) {
+                    writeln!(out, "      {l}").unwrap();
+                }
+                out.push('\n');
+            }
+        }
     }
 
     heading(&mut out, "[bind.<console>]");
@@ -376,6 +407,10 @@ mod tests {
                 assert!(has_doc(b.doc));
             }
         }
+        for k in SYNC {
+            assert!(g.contains(&format!("  {} = ", k.key)), "sync.{}", k.key);
+            assert!(has_doc(k.doc), "sync.{}", k.key);
+        }
         for (name, doc) in super::super::SECTIONS {
             assert!(g.contains(&format!("[{name}")) && has_doc(doc), "{name}");
         }
@@ -398,6 +433,9 @@ mod tests {
         }
         for s in GRAPHICS {
             assert_eq!((s.get)(cfg.graphics()).map(|v| v.0), Some((s.default)()));
+        }
+        for k in SYNC {
+            assert_eq!((k.get)(cfg.sync()).map(|v| v.0), k.default);
         }
         // `show` with no file is the same file, with source marks.
         let shown = show(&Config::default(), Source::Missing(None), consoles()).unwrap();

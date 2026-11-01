@@ -8,7 +8,9 @@ description = "emuneko's emulator cores behind one Core trait, with battery save
 [dependencies]
 anyhow = "1.0.104"
 flate2 = "1.1.10"
+md-5 = "0.11.0"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 tetanes-core = { version = "0.17", optional = true }
 mgba-sys = { path = "../mgba-sys", optional = true }
 

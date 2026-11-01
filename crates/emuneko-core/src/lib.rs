@@ -9,6 +9,9 @@
 //! - [`saves`]: battery saves, through a [`SaveStore`](saves::SaveStore)
 //!   the frontend chooses (a file, browser storage, nothing).
 //! - [`rom`]: which console a ROM (or a zip holding one) is for.
+//! - [`sync`]: keeping the library in step with a bucket (R2/S3), through
+//!   [`Files`](sync::Files) and [`Remote`](sync::Remote) the frontend
+//!   provides.
 //! - [`named`]: enums whose names and docs double as config/CLI values.
 //!
 //! The terminal frontend (the `emuneko` binary) and the browser frontend
@@ -21,3 +24,4 @@ pub mod named;
 pub mod pad;
 pub mod rom;
 pub mod saves;
+pub mod sync;
