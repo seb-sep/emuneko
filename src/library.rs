@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::rom::{self, Console, Rom};
@@ -133,8 +133,17 @@ impl Library {
     }
 
     /// Add `rom` (read from `source`) to the library, unless it's already
-    /// there. A new game also gets the `.sav` next to `source`, if any.
+    /// there, named after its file. A new game also gets the `.sav` next to
+    /// `source`, if any.
+    #[cfg(test)]
     pub fn import(&self, rom: &Rom, source: &Path) -> Result<Imported> {
+        self.import_as(rom, source, None)
+    }
+
+    /// [`Library::import`], named `name` if given (made safe as a folder
+    /// name; an error if another game already has it) instead of after the
+    /// ROM's file. A ROM already in the library keeps its name.
+    pub fn import_as(&self, rom: &Rom, source: &Path, name: Option<&str>) -> Result<Imported> {
         if let Some(game) = self.find_rom(rom)? {
             return Ok(Imported {
                 game,
@@ -142,8 +151,22 @@ impl Library {
                 copied_save: None,
             });
         }
-        let base = game_name(rom, source);
         let console_dir = self.console_dir(rom.console);
+        let base = match name {
+            Some(n) => {
+                let safe = safe_name(n);
+                ensure!(!safe.is_empty(), "{n:?} can't be a game name");
+                let dir = console_dir.join(&safe);
+                ensure!(
+                    !dir.exists(),
+                    "another {} game is already named {safe:?} ({})",
+                    rom.console.dir_name(),
+                    dir.display()
+                );
+                safe
+            }
+            None => game_name(rom, source),
+        };
         let (name, dir) = (1..)
             .map(|n| {
                 let name = if n == 1 {
@@ -451,6 +474,47 @@ mod tests {
             .game;
         assert_eq!(two.name, "Game (2)");
         assert_eq!(two.rom, d.join("roms/nes/Game (2)/Game (2).nes"));
+    }
+
+    #[test]
+    fn an_explicit_name_wins_but_never_clashes() {
+        let d = tmpdir("named");
+        let lib = Library::at(d.join("roms"));
+        let r = rom(Console::Nes, "smb3.nes", b"smb3");
+        let g = lib
+            .import_as(&r, &d.join("smb3.nes"), Some("Super Mario Bros. 3"))
+            .unwrap()
+            .game;
+        assert_eq!(g.name, "Super Mario Bros. 3");
+        assert_eq!(
+            g.rom,
+            d.join("roms/nes/Super Mario Bros. 3/Super Mario Bros. 3.nes")
+        );
+        assert_eq!(lib.lookup("mario 3", None).unwrap(), g);
+        // Already there: keeps its name.
+        let again = lib.import_as(&r, &d.join("x.nes"), Some("Other")).unwrap();
+        assert!(!again.added);
+        assert_eq!(again.game.name, "Super Mario Bros. 3");
+        let err = lib
+            .import_as(
+                &rom(Console::Nes, "b.nes", b"other"),
+                &d.join("b.nes"),
+                Some("Super Mario Bros. 3"),
+            )
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("already named"), "{err}");
+        let err = lib
+            .import_as(
+                &rom(Console::Nes, "b.nes", b"other"),
+                &d.join("b.nes"),
+                Some(" .. "),
+            )
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("can't be a game name"), "{err}");
     }
 
     #[test]

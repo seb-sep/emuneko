@@ -69,6 +69,10 @@ enum Sub {
         /// extension.
         #[arg(long, value_enum, value_name = "CONSOLE")]
         console: Option<rom::Console>,
+        /// The game's name (its folder and files, and what `play` matches),
+        /// instead of the ROM's file name. Only with a single ROM.
+        #[arg(short, long, value_name = "NAME")]
+        name: Option<String>,
     },
     /// Play a game from the library, with its save. NAME can be part of the
     /// name: every word must appear in it, ignoring case and punctuation.
@@ -193,7 +197,11 @@ fn main() -> Result<ExitCode> {
             let save = args.save.clone().unwrap_or_else(|| game.save());
             play(&game.rom, Some(save), &args).map(|()| ExitCode::SUCCESS)
         }
-        Some(Sub::Load { roms, console }) => load(&roms, console),
+        Some(Sub::Load {
+            roms,
+            console,
+            name,
+        }) => load(&roms, console, name.as_deref()),
         Some(Sub::List) => list(),
         Some(Sub::Config(mut cmd)) => match cmd.action.take() {
             Some(action) => cli::run(cmd, action),
@@ -258,11 +266,15 @@ fn start_gba(path: &Path, _: rom::Rom, _: saves::Battery, _: &Args) -> Result<()
 }
 
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
-fn load(roms: &[PathBuf], console: Option<rom::Console>) -> Result<ExitCode> {
+fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> Result<ExitCode> {
+    anyhow::ensure!(
+        name.is_none() || roms.len() == 1,
+        "--name names one game; load the ROMs one at a time to name each"
+    );
     let lib = library::Library::open()?;
     let mut failed = false;
     for path in roms {
-        let done = rom::load(path, console).and_then(|r| lib.import(&r, path));
+        let done = rom::load(path, console).and_then(|r| lib.import_as(&r, path, name));
         match done {
             Ok(i) if i.added => {
                 println!(
@@ -276,10 +288,15 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>) -> Result<ExitCode> {
                 }
             }
             Ok(i) => println!(
-                "{}: already in the library as {} ({})",
+                "{}: already in the library as {} ({}){}",
                 path.display(),
                 i.game.name,
-                i.game.console.dir_name()
+                i.game.console.dir_name(),
+                if name.is_some_and(|n| n != i.game.name) {
+                    "; --name ignored"
+                } else {
+                    ""
+                }
             ),
             Err(e) => {
                 eprintln!("emuneko: {}: {e:#}", path.display());

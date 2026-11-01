@@ -274,6 +274,7 @@ the file's sections match the documented ones.
 
 ```sh
 emuneko load "path/to/Some Game (USA).zip" game.nes   # add to the library
+emuneko load -n "Super Mario Bros. 3" smb3.nes       # ...with a name of your own
 emuneko list                                          # or `ls`
 emuneko play "some game"                              # play it, with its save
 emuneko path/to/game.gba                              # play a file detached
@@ -301,7 +302,9 @@ battery save, and `game.toml`:
 - **Names** come from the ROM's file name without the extension (the
   entry's, for a zip), since iNES headers carry no title and No-Intro style
   names are the best around. `/`, `\` and `:` become `-`. A different ROM
-  with a name that's taken gets `Name (2)`.
+  with a name that's taken gets `Name (2)`. `emuneko load -n NAME ROM`
+  (`--name`) picks the name instead (one ROM at a time; an error if another
+  game already has it).
 - **Loading the same ROM again** (same console, CRC32, size and bytes, from
   anywhere, under any name) says it's already there and changes nothing.
 - **An existing save** next to the source (`Game.zip` → `Game.sav`) is copied
