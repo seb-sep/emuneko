@@ -67,12 +67,64 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let label = path.display().to_string();
+    let mut rom = identify(
+        &label,
+        name,
+        data,
+        force,
+        " (or pass --console nes|gba)",
+        false,
+    )?;
+    if !rom.from_zip {
+        rom.rom.file = Some(path.to_path_buf());
+    }
+    Ok(rom.rom)
+}
+
+/// Work out the console of a ROM already in memory (e.g. a file picked in a
+/// browser), named `name`: by extension, then by header for an unknown
+/// one. A `.zip` is opened and its first ROM taken.
+pub fn from_bytes(name: &str, data: Vec<u8>, force: Option<Console>) -> Result<Rom> {
+    Ok(identify(name, name.to_owned(), data, force, "", true)?.rom)
+}
+
+impl Console {
+    /// The console a ROM image is for, from its header: the iNES magic
+    /// (`NES` 0x1A) or the GBA header's fixed 0x96 at 0xB2.
+    pub fn sniff(data: &[u8]) -> Option<Console> {
+        if data.starts_with(b"NES\x1a") {
+            Some(Console::Nes)
+        } else if data.get(0xB2) == Some(&0x96) && data.len() >= 0xC0 {
+            Some(Console::Gba)
+        } else {
+            None
+        }
+    }
+}
+
+struct Identified {
+    rom: Rom,
+    from_zip: bool,
+}
+
+/// `label` names the file in messages, `hint` follows the "can't tell"
+/// error, and `sniff` allows header detection for unknown extensions.
+fn identify(
+    label: &str,
+    name: String,
+    data: Vec<u8>,
+    force: Option<Console>,
+    hint: &str,
+    sniff: bool,
+) -> Result<Identified> {
     let is_zip = Path::new(&name)
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        || (sniff && Console::from_name(&name).is_none() && data.starts_with(b"PK\x03\x04"));
     if is_zip {
-        let zip = Zip::parse(&data).with_context(|| format!("reading zip {}", path.display()))?;
+        let zip = Zip::parse(&data).with_context(|| format!("reading zip {label}"))?;
         let names: Vec<&str> = zip.entries.iter().map(|e| e.name.as_str()).collect();
         let pick = zip
             .entries
@@ -84,8 +136,7 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
             });
         let Some(entry) = pick else {
             bail!(
-                "{} has no {} ROM inside (entries: {})",
-                path.display(),
+                "{label} has no {} ROM inside (entries: {})",
                 match force {
                     Some(Console::Nes) => ".nes",
                     Some(Console::Gba) => ".gba",
@@ -101,26 +152,31 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         let console = force.or(Console::from_name(&entry.name)).expect("picked");
         let rom = zip
             .extract(entry)
-            .with_context(|| format!("extracting {} from {}", entry.name, path.display()))?;
-        return Ok(Rom {
-            console,
-            file: None,
-            name: entry.name.rsplit('/').next().unwrap_or(&entry.name).into(),
-            data: rom,
+            .with_context(|| format!("extracting {} from {label}", entry.name))?;
+        return Ok(Identified {
+            rom: Rom {
+                console,
+                file: None,
+                name: entry.name.rsplit('/').next().unwrap_or(&entry.name).into(),
+                data: rom,
+            },
+            from_zip: true,
         });
     }
-    let Some(console) = force.or(Console::from_name(&name)) else {
-        bail!(
-            "can't tell which console {} is for: expected a .nes, .gba or .zip file \
-             (or pass --console nes|gba)",
-            path.display()
-        );
+    let found = force
+        .or(Console::from_name(&name))
+        .or_else(|| sniff.then(|| Console::sniff(&data)).flatten());
+    let Some(console) = found else {
+        bail!("can't tell which console {label} is for: expected a .nes, .gba or .zip file{hint}");
     };
-    Ok(Rom {
-        console,
-        file: Some(path.to_path_buf()),
-        name,
-        data,
+    Ok(Identified {
+        rom: Rom {
+            console,
+            file: None,
+            name,
+            data,
+        },
+        from_zip: false,
     })
 }
 
@@ -358,5 +414,47 @@ mod tests {
         let p = tmp("crc.zip", &z);
         assert!(e(&p, None).contains("CRC mismatch"));
         assert!(e(Path::new("/nonexistent/x.gba"), None).contains("reading /nonexistent/x.gba"));
+    }
+
+    #[test]
+    fn from_bytes_by_extension_header_or_zip() {
+        let mut gba = vec![0u8; 0xC0];
+        gba[0xB2] = 0x96;
+        let nes = b"NES\x1a\x01\x01\0\0".to_vec();
+        assert_eq!(
+            from_bytes("x.gba", vec![1, 2], None).unwrap().console,
+            Console::Gba
+        );
+        assert_eq!(
+            from_bytes("x.nes", vec![1, 2], None).unwrap().console,
+            Console::Nes
+        );
+        // An unknown extension falls back to the header.
+        let r = from_bytes("download.bin", gba.clone(), None).unwrap();
+        assert_eq!((r.console, r.name.as_str()), (Console::Gba, "download.bin"));
+        assert_eq!(
+            from_bytes("noext", nes.clone(), None).unwrap().console,
+            Console::Nes
+        );
+        let e = from_bytes("what.bin", vec![0; 300], None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.contains("can't tell which console what.bin is for"),
+            "{e}"
+        );
+        assert!(!e.contains("--console"), "{e}");
+        // A zip, by name or by its magic.
+        let zip = make_zip(&[("readme.txt", b"hi", false), ("Game (USA).nes", &nes, true)]);
+        for name in ["g.zip", "g"] {
+            let r = from_bytes(name, zip.clone(), None).unwrap();
+            assert_eq!(
+                (r.console, r.name.as_str()),
+                (Console::Nes, "Game (USA).nes")
+            );
+            assert_eq!(r.data, nes);
+            assert!(r.file.is_none());
+        }
     }
 }

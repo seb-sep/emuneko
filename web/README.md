@@ -1,14 +1,15 @@
-# emuneko web (proof of concept)
+# emuneko web
 
-mGBA running in the browser, as a Rust single-page app. Pick a `.gba` ROM
-and play with the keyboard, or with the on-screen controls on a phone. No
-saves or remapping yet.
+emuneko's cores in the browser, as a Rust single-page app. Pick a NES or GBA
+ROM (or a zip holding one) and play with the keyboard, or with the on-screen
+controls on a phone. No saves or remapping yet.
 
 ## Build and run
 
 Needs `rustup target add wasm32-unknown-unknown` and
-`brew install llvm lld wasi-libc wasm-bindgen`. The `wasm-bindgen` CLI version
-must match the crate's (pinned in `Cargo.toml`).
+`brew install llvm lld wasi-libc wasm-bindgen` (llvm and wasi-libc are for
+mGBA's C, see `crates/mgba-sys`). The `wasm-bindgen` CLI version must match
+the crate's (pinned in `Cargo.toml`).
 
 ```sh
 web/build.sh
@@ -18,32 +19,44 @@ python3 -m http.server -d web/dist 8080   # then open http://localhost:8080
 To try it on a phone, serve on your LAN (`--bind 0.0.0.0`) and open the Mac's
 address; the touch controls appear on touch screens.
 
+`cargo test` in `web/` runs the pure-Rust parts natively (key mapping, touch
+layouts, and loading `roms/nova.nes` through the NES core if it's there).
+
 ## How it fits together
 
-Build time:
+The emulation is `crates/emuneko-core`, the same crate the terminal app
+uses: the `Core` trait and the NES (tetanes) and GBA (mGBA) cores behind it.
+This crate is only the browser side, and only `game.rs` knows which consoles
+exist.
 
-1. `build.rs` runs CMake on the mGBA submodule (`crates/mgba-sys/mgba`) with
-   Homebrew clang targeting `wasm32-wasip1`, so mGBA's C gets a real libc
-   (wasi-libc) to compile against. It builds `libmgba.a`, GBA core only.
-2. It compiles `shim.c`: a few flat C functions over mGBA's core (`emu_load`,
-   `emu_run_frame`, `emu_video`, `emu_read_audio`, `emu_unload`), so Rust needs no bindings.
-3. Cargo builds the Rust crate for `wasm32-unknown-unknown` and links both C
-   libraries plus wasi-libc into one `.wasm`.
-4. `wasm-bindgen` generates the JS glue (`dist/pkg/emuneko_web.js`) that
-   loads the `.wasm` and backs `web-sys` calls with real browser APIs.
+- `src/game.rs`: `open` works out the console of the picked file
+  (`rom::from_bytes`: extension, else header, zips unpacked), loads that
+  console's core and wraps it in `Running<C: Core>`. The page holds it as a
+  `Box<dyn Game>`: step a frame with these keys and touches held, give me the
+  picture, the frame rate, the touch layout, the help line.
+- `src/keys.rs`: `KeyboardEvent.code` to buttons, through each button's
+  `PadButton::default_keys()` (the terminal app's defaults: `KeyX` is `x`,
+  `ShiftLeft` is `shift`, `NumpadEnter` is `kpenter`).
+- `src/touch.rs`: the on-screen pad. Each console's button enum implements
+  `WebPad`, a `Layout` (D-pad plus named buttons, and the CSS class whose grid
+  places them: `.pad.nes`, `.pad.gba` in `index.html`). The pad is rebuilt
+  on every load.
+- `src/audio.rs`: cores are asked for samples at the AudioContext's rate;
+  whatever `Samples` come back (mono or stereo) go into a Web Audio buffer
+  scheduled right after the previous one.
+- `src/lib.rs`: the page. A `requestAnimationFrame` loop steps the game at
+  its own frame rate (NES 60.1, GBA 59.7 fps), draws the core's visible
+  frame onto a `<canvas>` sized to it, and flushes the sound.
+- `src/libc_glue.rs`: makes mGBA's C work in a browser. Rust allocates
+  through wasi-libc's `malloc` (one heap), the C constructors run once at
+  startup, and the few WASI calls wasi-libc makes are answered in Rust
+  (console output, a clock, no files) instead of needing a WASI runtime.
 
-Run time:
+Adding a console: a core in `emuneko-core`, a `WebPad` layout for its button
+enum (and its grid in `index.html`), and a match arm in `game::open`.
 
-1. `index.html` only loads the glue; `start` (in `src/lib.rs`) builds the page.
-2. Picking a file reads it into memory; `emu_load` copies it into mGBA.
-3. A `requestAnimationFrame` loop runs `emu_run_frame(buttons)` at 59.73 fps
-   and copies the 240x160 frame onto a `<canvas>`. The frame's sound
-   (resampled by mGBA to the browser's rate) goes into a Web Audio buffer
-   scheduled right after the previous one (`src/audio.rs`).
-4. Keyboard events and the touch controls (`src/touch.rs`) set the button
-   bits that the next frame reads.
-
-`src/libc_glue.rs` makes the C side work in a browser: Rust allocates through
-wasi-libc's `malloc` (one heap), the C constructors run once at startup, and
-the few WASI calls wasi-libc makes are answered in Rust (console output, a
-clock, no files) instead of needing a WASI runtime.
+Build time: Cargo builds `emuneko-core` for `wasm32-unknown-unknown`;
+`mgba-sys` builds libmgba with clang for `wasm32-wasip1` and links it with
+wasi-libc; tetanes is plain Rust (its RNG seed comes from
+`crypto.getRandomValues`, via getrandom's `wasm_js` feature). `wasm-bindgen`
+then generates the JS glue (`dist/pkg/emuneko_web.js`).

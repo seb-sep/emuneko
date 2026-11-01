@@ -24,7 +24,8 @@
   .button:hover { background: #4a4a5c; }
   .button input { display: none; }
   canvas {
-    /* 240x160, scaled up with square pixels. */
+    /* Scaled up with square pixels; src/lib.rs sets the aspect ratio to
+       the game's (3 / 2 is the GBA's, before anything is loaded). */
     width: min(calc(100vw - 32px), 720px); aspect-ratio: 3 / 2;
     image-rendering: pixelated; background: #000;
   }
@@ -39,18 +40,29 @@
     .help { display: none; }
     .pad { display: grid; }
   }
+  /* One grid per console (the class comes from its layout in
+     src/touch.rs); the NES has no shoulder buttons. */
   .pad {
     width: min(100%, 460px); margin-top: 8px;
     grid-template-columns: 1fr 1fr 1fr 0.5fr 1fr 1fr;
+    gap: 10px 4px;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  .pad.gba {
     grid-template-rows: auto 1fr 1fr auto;
     grid-template-areas:
       "l    l    .    .  r r"
       "dpad dpad dpad .  . a"
       "dpad dpad dpad .  b ."
       ".    sel  sel  st st .";
-    gap: 10px 4px;
-    touch-action: none; user-select: none; -webkit-user-select: none;
-    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  .pad.nes {
+    grid-template-rows: 1fr 1fr auto;
+    grid-template-areas:
+      "dpad dpad dpad .  . a"
+      "dpad dpad dpad .  b ."
+      ".    sel  sel  st st .";
   }
   .btn {
     display: flex; align-items: center; justify-content: center;

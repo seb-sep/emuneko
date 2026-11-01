@@ -170,6 +170,12 @@ impl TetanesCore {
             save,
         })
     }
+
+    /// [`load`](Self::load) a ROM already in memory, named `name` (for
+    /// messages and tetanes' mapper lookup).
+    pub fn from_bytes(name: &str, data: &[u8], ntsc: bool, battery: Battery) -> Result<Self> {
+        Self::load(Path::new(name), Some((name, data)), ntsc, battery)
+    }
 }
 
 impl Drop for TetanesCore {
