@@ -136,7 +136,7 @@ mod page {
         for node in [&title, &picker, canvas.unchecked_ref(), &status] {
             body.append_child(node)?;
         }
-        let pad = touch::Pad::add(&doc, &body, &touch::before_load())?;
+        let pad = touch::Pad::add(&doc, &body, touch::before_load())?;
         touch::no_zoom(&canvas)?;
         body.append_child(&help)?;
 

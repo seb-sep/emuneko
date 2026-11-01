@@ -1,11 +1,12 @@
 //! On-screen controls for touch screens, under the game screen. CSS shows
 //! them only on touch devices (`pointer: coarse`).
 //!
-//! What's on the pad comes from the console's button enum: [`Layout::of`]
-//! puts up/down/left/right on a D-pad and every other button on its own
-//! key, named after the button. The CSS places them, per console
-//! (`.pad.nes`, `.pad.gba` in index.html). The pad is rebuilt on every
-//! load.
+//! Each console's pad is designed by hand: [`layout`] has one [`Layout`]
+//! per console (which controls, in what order, labeled how), and the CSS
+//! class it names places them (`.pad.nes`, `.pad.gba` in index.html). The
+//! match over consoles is exhaustive, so a new console doesn't build until
+//! it has a pad, and a test checks every pad has each of its console's
+//! buttons exactly once. The pad is rebuilt on every load.
 //!
 //! Each finger (pointer) is tracked separately and presses whatever is
 //! under it, so you can hold two buttons and slide between them. On the
@@ -15,67 +16,69 @@
 use std::collections::BTreeSet;
 
 use emuneko_core::named::Named;
-use emuneko_core::pad::PadButton;
-use emuneko_core::rom::{Console, WithButtons};
+use emuneko_core::rom::Console;
 
 /// One control on the pad.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Control {
     /// The four directions, by button name: up, down, left, right.
     Dpad([&'static str; 4]),
-    /// A button, by name (`PadButton::name`); its label is the name in
-    /// capitals.
-    Button(&'static str),
+    /// A button: its name (`PadButton::name`) and label.
+    Button(&'static str, &'static str),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Layout {
-    /// CSS class on the pad, which picks its grid (index.html): the
-    /// console's name.
+    /// CSS class on the pad, which picks its grid (index.html).
     pub class: &'static str,
-    pub controls: Vec<Control>,
+    pub controls: &'static [Control],
+}
+
+const DPAD: Control = Control::Dpad(["up", "down", "left", "right"]);
+
+/// NES controller: D-pad, B and A, Select and Start.
+const NES: Layout = Layout {
+    class: "nes",
+    controls: &[
+        DPAD,
+        Control::Button("b", "B"),
+        Control::Button("a", "A"),
+        Control::Button("select", "SELECT"),
+        Control::Button("start", "START"),
+    ],
+};
+
+/// GBA: the NES's, plus the L and R shoulders across the top.
+const GBA: Layout = Layout {
+    class: "gba",
+    controls: &[
+        Control::Button("l", "L"),
+        Control::Button("r", "R"),
+        DPAD,
+        Control::Button("b", "B"),
+        Control::Button("a", "A"),
+        Control::Button("select", "SELECT"),
+        Control::Button("start", "START"),
+    ],
+};
+
+/// The pad for `console`.
+pub fn layout(console: Console) -> &'static Layout {
+    match console {
+        Console::Nes => &NES,
+        Console::Gba => &GBA,
+    }
 }
 
 /// The pad shown before any game is loaded: the first console this
 /// build plays.
-pub fn before_load() -> Layout {
-    struct Of;
-    impl WithButtons for Of {
-        type Output = Layout;
-        fn with<B: PadButton>(self, _: Console) -> Layout {
-            Layout::of::<B>()
-        }
-    }
+pub fn before_load() -> &'static Layout {
     let c = Console::ALL
         .iter()
         .copied()
         .find(|&c| emuneko_core::cores::supported(c))
         .unwrap_or(Console::ALL[0]);
-    c.with_buttons(Of)
-}
-
-const DIRS: [&str; 4] = ["up", "down", "left", "right"];
-
-impl Layout {
-    /// The pad for button enum `B`: a D-pad if it has all four
-    /// directions, then each other button in declaration order.
-    pub fn of<B: PadButton>() -> Layout {
-        let names: Vec<&'static str> = B::ALL.iter().map(|b| b.name()).collect();
-        let dpad = DIRS.iter().all(|d| names.contains(d));
-        let mut controls = Vec::new();
-        if dpad {
-            controls.push(Control::Dpad(DIRS));
-        }
-        for n in names {
-            if !(dpad && DIRS.contains(&n)) {
-                controls.push(Control::Button(n));
-            }
-        }
-        Layout {
-            class: B::CONSOLE,
-            controls,
-        }
-    }
+    layout(c)
 }
 
 /// Buttons held on the pad, by name.
@@ -124,7 +127,7 @@ mod dom {
     pub struct Pad {
         el: HtmlElement,
         doc: Document,
-        layout: Layout,
+        layout: &'static Layout,
         /// Buttons held by each pointer.
         fingers: HashMap<i32, Vec<&'static str>>,
         held: Held,
@@ -136,14 +139,14 @@ mod dom {
         pub fn add(
             doc: &Document,
             parent: &HtmlElement,
-            first: &Layout,
+            first: &'static Layout,
         ) -> Result<Rc<RefCell<Pad>>, JsValue> {
             let el = el(doc, "div")?;
             parent.append_child(&el)?;
             let pad = Rc::new(RefCell::new(Pad {
                 el: el.clone(),
                 doc: doc.clone(),
-                layout: first.clone(),
+                layout: first,
                 fingers: HashMap::new(),
                 held: Held::new(),
             }));
@@ -172,23 +175,23 @@ mod dom {
         }
 
         /// Lay the pad out for a console, releasing everything.
-        pub fn show(&mut self, layout: &Layout) -> Result<(), JsValue> {
-            self.layout = layout.clone();
+        pub fn show(&mut self, layout: &'static Layout) -> Result<(), JsValue> {
+            self.layout = layout;
             self.fingers.clear();
             self.held.clear();
             self.el.set_class_name(&format!("pad {}", layout.class));
             self.el.set_inner_html("");
-            for c in &layout.controls {
+            for c in layout.controls {
                 let b = el(&self.doc, "div")?;
                 match c {
                     Control::Dpad(_) => {
                         b.set_class_name("btn dpad");
                         b.set_attribute("data-btn", "dpad")?;
                     }
-                    Control::Button(name) => {
+                    Control::Button(name, label) => {
                         b.set_class_name(&format!("btn {name}"));
                         b.set_attribute("data-btn", name)?;
-                        b.set_text_content(Some(&name.to_uppercase()));
+                        b.set_text_content(Some(label));
                     }
                 }
                 self.el.append_child(&b)?;
@@ -225,10 +228,10 @@ mod dom {
                 return Vec::new();
             };
             let name = target.get_attribute("data-btn").unwrap_or_default();
-            for c in &self.layout.controls {
+            for c in self.layout.controls {
                 match *c {
                     Control::Dpad(dirs) if name == "dpad" => return dpad(&target, dirs, x, y),
-                    Control::Button(n) if n == name => return vec![n],
+                    Control::Button(n, _) if *n == name => return vec![n],
                     _ => {}
                 }
             }
@@ -253,7 +256,7 @@ mod dom {
                             .collect();
                         let _ = b.set_attribute("data-held", &held.join(" "));
                     }
-                    Control::Button(n) => {
+                    Control::Button(n, _) => {
                         let _ = b
                             .class_list()
                             .toggle_with_force("held", self.held.contains(n));
@@ -287,47 +290,39 @@ pub use dom::no_zoom;
 mod tests {
     use super::*;
 
-    use emuneko_core::cores::gba::GbaButton;
-    use emuneko_core::cores::nes::NesButton;
+    use emuneko_core::pad::PadButton;
+    use emuneko_core::rom::WithButtons;
 
-    /// Every button is on the pad exactly once, under its real name.
-    fn covers<B: PadButton>() {
-        let mut names: Vec<&str> = Vec::new();
-        for c in Layout::of::<B>().controls {
-            match c {
-                Control::Dpad(d) => names.extend(d),
-                Control::Button(n) => names.push(n),
+    /// The console's pad has each of its buttons exactly once, under its
+    /// real name, and its CSS class is the console's name.
+    struct Covers;
+    impl WithButtons for Covers {
+        type Output = ();
+        fn with<B: PadButton>(self, console: Console) {
+            let l = layout(console);
+            assert_eq!(l.class, console.name());
+            let mut names: Vec<&str> = Vec::new();
+            for c in l.controls {
+                match c {
+                    Control::Dpad(d) => names.extend(d),
+                    Control::Button(n, _) => names.push(n),
+                }
             }
+            for n in &names {
+                assert!(B::from_name(n).is_some(), "{}: no button {n:?}", B::CONSOLE);
+            }
+            let mut want: Vec<&str> = B::ALL.iter().map(|b| b.name()).collect();
+            names.sort();
+            want.sort();
+            assert_eq!(names, want, "{}", B::CONSOLE);
         }
-        let mut want: Vec<&str> = B::ALL.iter().map(|b| b.name()).collect();
-        for n in &names {
-            assert!(B::from_name(n).is_some(), "{}: no button {n:?}", B::CONSOLE);
-        }
-        names.sort();
-        want.sort();
-        assert_eq!(names, want, "{}", B::CONSOLE);
     }
 
     #[test]
-    fn layouts_cover_every_button() {
-        covers::<NesButton>();
-        covers::<GbaButton>();
-    }
-
-    #[test]
-    fn nes_has_no_shoulders() {
-        let l = Layout::of::<NesButton>();
-        assert_eq!(l.class, "nes");
-        assert_eq!(
-            l.controls,
-            [
-                Control::Dpad(DIRS),
-                Control::Button("a"),
-                Control::Button("b"),
-                Control::Button("select"),
-                Control::Button("start"),
-            ]
-        );
+    fn every_console_has_a_full_pad() {
+        for c in Console::ALL {
+            c.with_buttons(Covers);
+        }
     }
 
     #[test]

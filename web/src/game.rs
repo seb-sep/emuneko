@@ -12,11 +12,11 @@ use anyhow::Result;
 use emuneko_core::cores::{self, Core, Frame, Options, Samples, VideoSpec, WithCore};
 use emuneko_core::named::Named;
 use emuneko_core::pad::PadState;
-use emuneko_core::rom;
+use emuneko_core::rom::{self, Console};
 use emuneko_core::saves::{Battery, Detached};
 
 use crate::keys::Keymap;
-use crate::touch::{Held, Layout};
+use crate::touch::{self, Held, Layout};
 
 /// A loaded game, as the page sees it.
 pub trait Game {
@@ -27,7 +27,7 @@ pub trait Game {
     /// Emulated frames per second.
     fn frame_rate(&self) -> f64;
     /// The touch controls.
-    fn layout(&self) -> &Layout;
+    fn layout(&self) -> &'static Layout;
     /// Which keys do what, in one line.
     fn help(&self) -> String;
     /// `code` (a `KeyboardEvent.code`) presses a button.
@@ -52,7 +52,7 @@ pub fn open(name: &str, data: Vec<u8>, sample_rate: u32) -> Result<Box<dyn Game>
     let rom = rom::from_bytes(name, data, None)?;
     let wrap = Wrap {
         name: rom.name.clone(),
-        console: rom.console.label(),
+        console: rom.console,
         sample_rate,
     };
     cores::open(rom, Battery::open(Detached)?, &Options::default(), wrap)
@@ -61,7 +61,7 @@ pub fn open(name: &str, data: Vec<u8>, sample_rate: u32) -> Result<Box<dyn Game>
 /// [`Running::new`], for whichever core the ROM needs.
 struct Wrap {
     name: String,
-    console: &'static str,
+    console: Console,
     sample_rate: u32,
 }
 
@@ -84,19 +84,19 @@ pub struct Running<C: Core> {
     console: &'static str,
     spec: VideoSpec,
     keys: Keymap<C::Button>,
-    layout: Layout,
+    layout: &'static Layout,
 }
 
 impl<C: Core> Running<C> {
-    pub fn new(name: String, console: &'static str, mut core: C, sample_rate: u32) -> Self {
+    pub fn new(name: String, console: Console, mut core: C, sample_rate: u32) -> Self {
         core.set_audio(Some(sample_rate));
         Running {
             spec: core.video(),
             core,
             name,
-            console,
+            console: console.label(),
             keys: Keymap::defaults(),
-            layout: Layout::of::<C::Button>(),
+            layout: touch::layout(console),
         }
     }
 }
@@ -114,8 +114,8 @@ impl<C: Core> Game for Running<C> {
         self.spec.frame_rate
     }
 
-    fn layout(&self) -> &Layout {
-        &self.layout
+    fn layout(&self) -> &'static Layout {
+        self.layout
     }
 
     fn help(&self) -> String {

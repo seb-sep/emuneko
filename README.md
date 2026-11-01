@@ -67,7 +67,7 @@ ROM's console, opens the right core and hands it to the frontend's
 `WithCore` visitor, which is generic over `Core`. So nothing outside the core
 crate names a core, and adding a console touches the core crate (its core,
 its button enum, a `Console` variant) and nothing else, bar the terminal's
-default keys and the web pad's CSS.
+default keys and the web app's touch pad, which is designed per console.
 
 ```
 crates/emuneko-core/src/   (no terminal, audio device or browser code)

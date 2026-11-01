@@ -34,7 +34,8 @@ default. A NES-only build needs no C toolchain:
 
 The emulation is `crates/emuneko-core`, the same crate the terminal app
 uses: the `Core` trait and the NES (tetanes) and GBA (mGBA) cores behind it.
-This crate is only the browser side, and names no console or core.
+This crate is only the browser side. It names no core; the only place it
+names consoles is the touch pad, which is designed for each.
 
 - `src/game.rs`: `open` reads the picked file (`rom::from_bytes`: extension,
   else header, zips unpacked) and hands it to `emuneko_core::cores::open`,
@@ -45,11 +46,12 @@ This crate is only the browser side, and names no console or core.
 - `src/keys.rs`: `KeyboardEvent.code` to buttons, through each button's
   `PadButton::default_keys()` (the terminal app's defaults: `KeyX` is `x`,
   `ShiftLeft` is `shift`, `NumpadEnter` is `kpenter`).
-- `src/touch.rs`: the on-screen pad. `Layout::of::<B>()` derives it from a
-  button enum: a D-pad if it has all four directions, then a button for each
-  of the rest, labeled with its name; the console name is the CSS class whose
-  grid places them (`.pad.nes`, `.pad.gba` in `index.html`). The pad is
-  rebuilt on every load.
+- `src/touch.rs`: the on-screen pad, designed per console: `layout(console)`
+  is a hand-written `Layout` for each (its controls, their order and labels,
+  and the CSS class whose grid places them: `.pad.nes`, `.pad.gba` in
+  `index.html`). The match is exhaustive, so a new console needs a pad to
+  build, and a test checks each pad has every button of its console exactly
+  once. The pad is rebuilt on every load.
 - `src/audio.rs`: cores are asked for samples at the AudioContext's rate;
   whatever `Samples` come back (mono or stereo) go into a Web Audio buffer
   scheduled right after the previous one.
@@ -60,8 +62,8 @@ What mGBA's C needs in a browser (one heap via wasi-libc's `malloc`, its C
 constructors, answers to wasi-libc's WASI calls) lives in `mgba-sys`'s `wasm`
 module, linked in with the GBA core; nothing here sets it up.
 
-Adding a console: a core in `emuneko-core` (which `cores::open` picks up) and
-a grid for its pad in `index.html`.
+Adding a console: a core in `emuneko-core` (which `cores::open` picks up), a
+pad in `touch::layout`, and its grid in `index.html`.
 
 Build time: Cargo builds `emuneko-core` for `wasm32-unknown-unknown`;
 `mgba-sys` builds libmgba with clang for `wasm32-wasip1` and links it with
