@@ -85,7 +85,7 @@ enum Sub {
     /// List the games in the library and their saves.
     #[command(visible_alias = "ls")]
     List,
-    /// Validate, show, explain or create the config file
+    /// Validate, show, explain, create or edit the config file
     /// (~/.emuneko/config.toml).
     Config(cli::ConfigCmd),
 }

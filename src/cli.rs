@@ -1,9 +1,10 @@
-//! `emuneko config ...`: validate, show, explain or create the config file.
+//! `emuneko config ...`: validate, show, explain, create or edit the config
+//! file.
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 
@@ -39,6 +40,9 @@ pub enum Action {
         #[arg(long)]
         force: bool,
     },
+    /// Open the config file in $VISUAL, else $EDITOR, else vi (writing the
+    /// defaults first if there's no file), then validate it.
+    Edit,
 }
 
 pub fn run(cmd: ConfigCmd, action: Action) -> Result<ExitCode> {
@@ -50,6 +54,7 @@ pub fn run(cmd: ConfigCmd, action: Action) -> Result<ExitCode> {
         Action::Validate => validate(cmd.config),
         Action::Show => show(cmd.config),
         Action::Init { force } => init(cmd.config, force),
+        Action::Edit => edit(cmd.config),
     }
 }
 
@@ -148,6 +153,22 @@ fn init(explicit: Option<PathBuf>, force: bool) -> Result<ExitCode> {
     let Some(path) = target(explicit) else {
         bail!("$HOME isn't set; pass --config PATH");
     };
+    if write_default(&path, force)? {
+        println!("Wrote the default config to {}", path.display());
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!(
+            "error: {} already exists; not overwriting it (pass --force to replace it \
+             with the defaults)",
+            path.display()
+        );
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+/// Write the default config to `path`, creating its folder. Without `force`
+/// an existing file is left alone and this returns `false`.
+fn write_default(path: &Path, force: bool) -> Result<bool> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -159,20 +180,63 @@ fn init(explicit: Option<PathBuf>, force: bool) -> Result<ExitCode> {
         // Atomic: fails if the file exists, even if it appeared just now.
         opts.create_new(true);
     }
-    let mut file = match opts.open(&path) {
+    let mut file = match opts.open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            eprintln!(
-                "error: {} already exists; not overwriting it (pass --force to replace it \
-                 with the defaults)",
-                path.display()
-            );
-            return Ok(ExitCode::FAILURE);
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e).with_context(|| format!("writing {}", path.display())),
     };
     file.write_all(doc::default_file(CONSOLES).as_bytes())
         .with_context(|| format!("writing {}", path.display()))?;
-    println!("Wrote the default config to {}", path.display());
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
+}
+
+/// The editor command: $VISUAL, then $EDITOR (set and not blank), then `vi`,
+/// the same order git uses.
+fn editor(visual: Option<String>, editor: Option<String>) -> String {
+    [visual, editor]
+        .into_iter()
+        .flatten()
+        .find(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| "vi".into())
+}
+
+fn edit(explicit: Option<PathBuf>) -> Result<ExitCode> {
+    let Some(path) = target(explicit) else {
+        bail!("$HOME isn't set; pass --config PATH");
+    };
+    if write_default(&path, false)? {
+        println!("Wrote the default config to {}", path.display());
+    }
+    let editor = editor(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok());
+    // Through the shell, like git: the variable can hold arguments
+    // (`code --wait`) and the path goes in as "$1", never re-split.
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("sh")
+        .arg(&path)
+        .status()
+        .with_context(|| format!("running {editor}"))?;
+    if !status.success() {
+        bail!(
+            "{editor} exited with {status}; {} is as it left it",
+            path.display()
+        );
+    }
+    validate(Some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::editor;
+
+    #[test]
+    fn editor_prefers_visual_then_editor_then_vi() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(editor(s("code --wait"), s("nano")), "code --wait");
+        assert_eq!(editor(None, s("nano")), "nano");
+        assert_eq!(editor(s(" "), s("nano")), "nano");
+        assert_eq!(editor(s(""), None), "vi");
+        assert_eq!(editor(None, None), "vi");
+    }
 }

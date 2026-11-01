@@ -51,7 +51,7 @@ about it. It knows no consoles either; callers hand it `cores::CONSOLES`.
 ```
 src/
 ├── main.rs            CLI, console dispatch, run loop and --dump, generic over any Core
-├── cli.rs             `emuneko config validate|show|guide|init`
+├── cli.rs             `emuneko config validate|show|guide|init|edit`
 ├── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 ├── rom.rs             console detection (extension / --console), .zip reader, .sav path
 ├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list
@@ -216,12 +216,15 @@ emuneko config init [--force]     # write the default config; never overwrites w
 emuneko config validate           # check it; prints "OK: PATH" or every error with its line, exits 1 on error
 emuneko config show               # the file merged over the defaults, as TOML marking each value's source
 emuneko config guide              # every section, key, value and default, key names and the rules
+emuneko config edit               # open it in $VISUAL / $EDITOR / vi (creating the defaults first), then validate it
 ```
 
 Each takes `--config PATH` to use another file. `validate` checks everything a
 run would, for every console at once: TOML syntax, unknown sections, keys,
 commands, buttons and key names, duplicate keys, and graphics values. With no
-file it says the defaults are in use, which is valid. `show` prints valid TOML
+file it says the defaults are in use, which is valid. `edit` runs the editor
+through `sh`, as git does, so `EDITOR="code --wait"` works; once the editor
+exits it validates the file and exits 1 if it's broken. `show` prints valid TOML
 that can be copied into a config: values from the file are marked
 `# from file, line N`, the rest `# default`; a default that lost keys to
 another binding says which and where. (The commands' defaults differ per
