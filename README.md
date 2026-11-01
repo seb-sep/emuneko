@@ -42,7 +42,8 @@ Each layer has its own folder. `graphics/` and `audio/` see only the data types
 in `cores/` (`Frame`, `Samples`) and never each other. `input/` knows no
 consoles: it defines the `PadButton` trait and `PadState`, and each core
 brings its own button enum. The list of known consoles lives in
-`cores/mod.rs` (`CONSOLES`). `config/` sits on top of `input/` and
+`cores/mod.rs` (`CONSOLES`). `saves/` knows no consoles or emulators either: cores get a
+`Battery` and hand it their save memory. `config/` sits on top of `input/` and
 `graphics/`: it deserializes straight into their types (`Command`, each
 `PadButton` enum, `RendererMode`, `TransmitMode`), and neither of them knows
 about it. It knows no consoles either; callers hand it `cores::CONSOLES`.
@@ -53,6 +54,9 @@ src/
 ├── cli.rs             `emuneko config validate|show|guide|init`
 ├── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 ├── rom.rs             console detection (extension / --console), .zip reader, .sav path
+├── saves/
+│   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
+│   └── file.rs        FileStore: the .sav file, atomic writes
 ├── term.rs            raw mode, alternate screen, window size, startup probe
 ├── config/
 │   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
@@ -67,7 +71,7 @@ src/
 │       ├── mod.rs        GbaButton
 │       ├── gba_core.rs   GbaCore (mGBA behind the Core trait)
 │       ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
-│       ├── vfile.rs      SaveFile: our VFile for mGBA, atomic .sav writes
+│       ├── vfile.rs      SaveFile: our VFile for mGBA, persisting to the Battery
 │       └── tests_roms.rs save tests driven by tests/roms/saves
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
@@ -108,8 +112,9 @@ and returns a `FrameOutput`:
 overscan crop, ignored with `--no-crop`; the whole 240×160 frame on GBA). A
 core with another native pixel format converts to RGBA8 in its adapter; mGBA's
 XBGR8 is already R, G, B, X in memory on little-endian hosts, so `GbaCore`
-hands out its 240×160 buffer (pitch 960) without copying. `Core::status()` adds
-a core-specific field to the status line (the GBA save type). Renderers (`Renderer` in
+hands out its 240×160 buffer (pitch 960) without copying. `Core::save()`
+describes the game's battery save, if any (see [Battery saves](#battery-saves)),
+and `Core::status()` can add other core-specific status text. Renderers (`Renderer` in
 `src/graphics/mod.rs`) take a `Frame` and a terminal area and return the bytes to
 write, so any core works with half-block and kitty graphics output.
 
@@ -285,8 +290,8 @@ Options:
 
 - `--console nes|gba` — which console the ROM is for, instead of the
   extension (also picks the first entry of that console in a zip).
-- `--save PATH` — GBA: save file to use instead of the default (see
-  [GBA saves](#gba-saves)).
+- `--save PATH` — battery save file to use instead of the default (see
+  [Battery saves](#battery-saves)).
 - `--bios PATH` — GBA: boot a real GBA BIOS image (with the boot logo)
   instead of mGBA's built-in HLE BIOS (the default; no BIOS file needed).
 
@@ -309,34 +314,56 @@ The status line shows `audio 48k q=45ms` (device rate and audio queued after
 the latest frame, i.e. target plus up to one frame), plus ` xrun=N` if the
 device ever ran dry. Otherwise it says `muted`, `no audio` (no device / stream
 failed to open; the reason is printed before the game starts), or `audio lost`
-(the stream stopped mid-game; pacing falls back to the timer). For GBA games
-it also shows the save type and how it was chosen, e.g.
-`save SRAM 32K (from mGBA's game table)`.
+(the stream stopped mid-game; pacing falls back to the timer). For games with a
+battery save it also shows what the save is, e.g. `save battery RAM 8K` (NES)
+or `save SRAM 32K (from mGBA's game table)` (GBA, with how the type was
+chosen).
 
-## GBA saves
+## Battery saves
 
-The save file lives next to the ROM with the same stem and a `.sav`
-extension: `Game.gba` → `Game.sav`, and for a zip, next to the zip:
-`Game (USA).zip` → `Game (USA).sav`. `--save PATH` overrides it. The file is
-the raw save memory, the format mGBA, VBA-M and flash carts use, so existing
-saves can be dropped in.
+Battery saves are the cartridge memory a game writes to keep progress (GBA
+SRAM, Flash and EEPROM; NES battery-backed PRG-RAM), as opposed to emulator
+snapshots. They work the same way for every core, through `src/saves/`:
 
-emuneko reads the file at startup and gives mGBA its own save `VFile`
-(`src/cores/gba/vfile.rs`): an in-memory buffer that mGBA maps and the game
-writes through. mGBA calls its `sync` about 15 frames (a quarter second)
-after the game's last write; that, the RTC block mGBA appends after it, and
-closing the core on exit (`Drop`, on every path out: `q`/Esc, Ctrl-C, an
-error) write the file **atomically**: `Game.sav.tmp` with the exact bytes,
-fsync, rename over `Game.sav`, fsync the directory. A crash or power loss
-leaves the previous save or the new one, never a half-written file. The
-flip side: if emuneko is killed within that quarter second after an in-game
-save, that save is lost (the previous one stays intact).
+- **Where:** next to the ROM with the same stem and a `.sav` extension:
+  `Game.gba` → `Game.sav`, `Zelda.nes` → `Zelda.sav`, and for a zip, next to
+  the zip: `Game (USA).zip` → `Game (USA).sav`. `--save PATH` overrides it.
+  The file is the raw save memory, the format other emulators and flash carts
+  use, so existing saves can be dropped in.
+- **Who does what:** the frontend opens a `Battery` on a `FileStore` and
+  hands it to the core at load; the core reads the stored save from it and
+  gives it the save memory whenever that's consistent (the core knows when),
+  and once more when it's dropped (on every path out: `q`/Esc, Ctrl-C, an
+  error). Cores never see paths or files.
+- **Atomic:** a write is `Game.sav.tmp` with the exact bytes, fsync, rename
+  over `Game.sav`, fsync the directory. A crash or power loss leaves the
+  previous save or the new one, never a half-written file. The flip side: if
+  emuneko is killed within about a quarter second after an in-game save, that
+  save is lost (the previous one stays intact).
+- **Only when needed:** a file is only written when its contents changed, and
+  no `.sav` is created until the game actually saves (a game without save
+  memory leaves nothing behind).
+- **Failures:** if a write fails (read-only directory, disk full), the old
+  file is kept, the status line shows `WRITE FAILED`, and the error is
+  printed on exit; emuneko retries on the next save and on exit.
+- **New cores** implement `Core::save()` to describe the save and persist to
+  their `Battery`; a core without battery saves keeps the default (`None`).
 
-A file is only written when its contents changed, and no `.sav` is created
-until the game actually saves (a game without save memory leaves nothing
-behind). If a write fails (read-only directory, disk full), the old file is
-kept, the status line shows `WRITE FAILED`, and the error is printed on
-exit; emuneko retries on the next save and on exit.
+### NES
+
+Only carts with a battery (iNES flag 6, bit 1) have a save; it's the
+PRG-RAM tetanes exposes as `sram()`, usually 8 KiB. tetanes doesn't say when a
+game has finished saving, so `Settle` waits until the RAM has been unchanged
+for 15 frames after a change before writing (some games also use that RAM as
+scratch space, which then costs at most one small write per quiet spell).
+
+### GBA
+
+emuneko gives mGBA its own save `VFile` (`src/cores/gba/vfile.rs`): an
+in-memory buffer, filled from the stored save, that mGBA maps and the game
+writes through. mGBA calls its `sync` about 15 frames after the game's last
+write; that, the RTC block mGBA appends after it, and closing the core hand
+the bytes to the `Battery`. An all-0xFF (erased) chip doesn't create a file.
 
 The save type is decided in this order, and only forced on mGBA if it's still
 unknown after mGBA's own detection:
@@ -357,9 +384,11 @@ re-applies the chosen type.
 `tests/roms/saves/` has homebrew test ROMs for each save type (see its
 README, and [docs/gba-test-roms.md](docs/gba-test-roms.md) for writing new
 ones; coding agents get the same as the repo skill
-`.agents/skills/emuneko-gba-test-roms`, symlinked into `.claude/skills/`); `cargo test` runs them headless through the core, covering new
-saves, reloads, growth, a crash right after a save, write failures, save
-states and the RTC block.
+`.agents/skills/emuneko-gba-test-roms`, symlinked into `.claude/skills/`);
+`cargo test` runs them headless through the core, covering new saves,
+reloads, growth, a crash right after a save, write failures, save states and
+the RTC block. The NES battery tests in `src/cores/nes.rs` build a tiny
+counter ROM in the test itself.
 
 ## Audio
 

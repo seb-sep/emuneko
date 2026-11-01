@@ -6,6 +6,7 @@ mod graphics;
 mod input;
 mod named;
 mod rom;
+mod saves;
 mod term;
 
 use std::{
@@ -64,8 +65,8 @@ struct Args {
     #[arg(long, value_enum, value_name = "CONSOLE")]
     console: Option<rom::Console>,
 
-    /// GBA: save file to use instead of the default (the ROM's or zip's path
-    /// with a .sav extension).
+    /// Battery save file to use instead of the default (the ROM's or zip's
+    /// path with a .sav extension). Only written if the game saves.
     #[arg(long, value_name = "PATH")]
     save: Option<PathBuf>,
 
@@ -183,38 +184,38 @@ fn main() -> Result<ExitCode> {
 
 fn play(args: &Args) -> Result<()> {
     let rom = rom::load(args.rom(), args.console)?;
-    match rom.console {
-        rom::Console::Nes => {
-            anyhow::ensure!(
-                args.save.is_none() && args.bios.is_none(),
-                "--save and --bios only apply to GBA ROMs"
-            );
-            let zipped = rom
-                .file
-                .is_none()
-                .then(|| (rom.name.as_str(), &rom.data[..]));
-            let mut core = cores::nes::TetanesCore::load(args.rom(), zipped, args.ntsc)?;
-            drop(rom);
-            start(&mut core, args)
-        }
-        rom::Console::Gba => start_gba(rom, args),
-    }
-}
-
-#[cfg(feature = "gba")]
-fn start_gba(rom: rom::Rom, args: &Args) -> Result<()> {
-    anyhow::ensure!(!args.ntsc, "--ntsc only applies to NES ROMs");
+    // Same for every core: the battery save lives next to the ROM unless
+    // --save says otherwise; the core only ever sees the Battery.
     let save = args
         .save
         .clone()
         .unwrap_or_else(|| rom::save_path(args.rom()));
-    let mut core = cores::gba::GbaCore::load(rom.data, &save, args.bios.as_deref())
+    let battery = saves::Battery::open(saves::FileStore::new(save))?;
+    match rom.console {
+        rom::Console::Nes => {
+            anyhow::ensure!(args.bios.is_none(), "--bios only applies to GBA ROMs");
+            let zipped = rom
+                .file
+                .is_none()
+                .then(|| (rom.name.as_str(), &rom.data[..]));
+            let mut core = cores::nes::TetanesCore::load(args.rom(), zipped, args.ntsc, battery)?;
+            drop(rom);
+            start(&mut core, args)
+        }
+        rom::Console::Gba => start_gba(rom, battery, args),
+    }
+}
+
+#[cfg(feature = "gba")]
+fn start_gba(rom: rom::Rom, battery: saves::Battery, args: &Args) -> Result<()> {
+    anyhow::ensure!(!args.ntsc, "--ntsc only applies to NES ROMs");
+    let mut core = cores::gba::GbaCore::load(rom.data, battery, args.bios.as_deref())
         .with_context(|| format!("loading GBA ROM {}", args.rom().display()))?;
     start(&mut core, args)
 }
 
 #[cfg(not(feature = "gba"))]
-fn start_gba(_: rom::Rom, args: &Args) -> Result<()> {
+fn start_gba(_: rom::Rom, _: saves::Battery, args: &Args) -> Result<()> {
     anyhow::bail!(
         "{} is a Game Boy Advance ROM, but this emuneko was built without GBA support \
          (rebuild with the default `gba` feature)",
@@ -310,7 +311,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         full_total += hb_full.render(&src, true).stats.bytes;
     }
 
-    let status = core.status();
+    let status = cores::status_line(&*core);
     // Final frame as a full redraw so the dump is a standalone picture.
     let src = shown(core.frame(), &spec, args);
     let mut hb_out = HalfBlock::new(args.integer_scale);
@@ -683,7 +684,7 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
         // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
         let behind = pacer.behind();
         if !behind {
-            let core_status = show_stats.then(|| core.status()).flatten();
+            let core_status = show_stats.then(|| cores::status_line(&*core)).flatten();
             let src = shown(core.frame(), &spec, args);
             let t = Instant::now();
             let r = hb.render(&src, args.no_diff);

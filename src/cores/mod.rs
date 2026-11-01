@@ -9,6 +9,7 @@ use anyhow::Result;
 
 use crate::config::{Config, Console};
 use crate::input::{Keymap, PadButton, PadState};
+use crate::saves::SaveInfo;
 
 pub mod frame;
 pub mod gba;
@@ -81,9 +82,36 @@ pub trait Core {
     /// Soft reset (the console's reset button).
     fn reset(&mut self);
 
-    /// Extra status-line text (e.g. the save type), if the core has any.
+    /// The game's battery save (cartridge SRAM, Flash, EEPROM, NES
+    /// PRG-RAM), if it has one. A core gets its [`Battery`] at load, reads
+    /// the stored save from it, and persists to it whenever the save memory
+    /// is consistent and on drop; it never sees files. `None` (the default)
+    /// for a game or core without battery saves.
+    ///
+    /// [`Battery`]: crate::saves::Battery
+    fn save(&self) -> Option<SaveInfo> {
+        None
+    }
+
+    /// Extra status-line text, if the core has any.
     fn status(&self) -> Option<String> {
         None
+    }
+}
+
+/// The core's status-line text: its battery save first, then
+/// [`Core::status`].
+pub fn status_line<C: Core>(core: &C) -> Option<String> {
+    let save = core.save().map(|s| {
+        let mut t = format!("save {}", s.kind);
+        if s.failed {
+            t.push_str(", WRITE FAILED");
+        }
+        t
+    });
+    match (save, core.status()) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
     }
 }
 

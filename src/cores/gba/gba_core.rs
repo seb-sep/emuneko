@@ -12,10 +12,11 @@ use mgba_sys as m;
 
 use super::GbaButton;
 use super::save_type::{SaveType, Source, decide};
-use super::vfile::{SaveFile, SaveStatus};
+use super::vfile::SaveFile;
 use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
 use crate::input::PadState;
 use crate::named::Named;
+use crate::saves::{Battery, SaveInfo};
 
 #[cfg(target_endian = "big")]
 compile_error!("mGBA's XBGR8 frames are only RGBA8 bytes on little-endian hosts");
@@ -134,8 +135,9 @@ pub struct GbaCore {
     interval: i32,
     pcm: Vec<i16>,
     audio: Vec<f32>,
-    /// Writes and write errors of our save `VFile` (owned by mGBA).
-    save_status: Rc<SaveStatus>,
+    /// The battery save; shared with our save `VFile` (owned by mGBA),
+    /// which persists to it.
+    battery: Rc<Battery>,
     /// Forced at load, re-applied after each reset (reset re-applies
     /// mGBA's override table).
     forced: Option<SaveType>,
@@ -143,26 +145,20 @@ pub struct GbaCore {
 }
 
 impl GbaCore {
-    /// Load a ROM image, attach the save file at `save` (created on the
-    /// game's first save) and power on. `bios`: a real GBA BIOS image instead of
+    /// Load a ROM image, attach the battery save (stored on the game's
+    /// first save; an existing save's size picks the save type) and power
+    /// on. `bios`: a real GBA BIOS image instead of
     /// mGBA's built-in HLE BIOS.
-    pub fn load(rom: Vec<u8>, save: &Path, bios: Option<&Path>) -> Result<Self> {
+    pub fn load(rom: Vec<u8>, battery: Battery, bios: Option<&Path>) -> Result<Self> {
         m::check_layout().map_err(anyhow::Error::msg)?;
         install_logger();
         let mut rom = rom.into_boxed_slice();
         let sniffed = SaveType::sniff(&rom);
         let mut video = vec![0u32; WIDTH * HEIGHT].into_boxed_slice();
 
-        // Read the existing save; its on-disk length picks the type.
-        let disk = match std::fs::read(save) {
-            Ok(d) => Some(d),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                return Err(e).with_context(|| format!("reading save file {}", save.display()));
-            }
-        };
-        let old_len = disk.as_ref().map(|d| d.len() as u64);
-        let save_status = Rc::new(SaveStatus::default());
+        // An existing save's length picks the type.
+        let old_len = battery.stored().map(|d| d.len() as u64);
+        let battery = Rc::new(battery);
         let bios_c = bios.map(cpath).transpose()?;
 
         // SAFETY: plain mGBA API use, in the documented order: create,
@@ -180,7 +176,7 @@ impl GbaCore {
                 interval: 0,
                 pcm: Vec::new(),
                 audio: Vec::new(),
-                save_status: save_status.clone(),
+                battery: battery.clone(),
                 forced: None,
                 save_source: Source::Auto,
             };
@@ -201,11 +197,10 @@ impl GbaCore {
 
             // mGBA owns it from here (savedata.realVf) and frees it via
             // its close callback, even if loadSave fails.
-            let svf = SaveFile::new(save, disk, save_status).into_vfile();
+            let svf = SaveFile::new(battery).into_vfile();
             ensure!(
                 (*c).loadSave.unwrap()(c, svf),
-                "mGBA couldn't attach save file {}",
-                save.display()
+                "mGBA couldn't attach the save file"
             );
 
             if let (Some(bios), Some(bios_c)) = (bios, &bios_c) {
@@ -323,11 +318,11 @@ impl GbaCore {
     }
 
     pub fn save_writes(&self) -> u64 {
-        self.save_status.writes.get()
+        self.battery.writes()
     }
 
     pub fn save_error(&self) -> Option<String> {
-        self.save_status.error.borrow().clone()
+        self.battery.error()
     }
 
     /// Give the cart an RTC, like mGBA's table does for Pokémon. Reads the
@@ -449,31 +444,26 @@ impl Core for GbaCore {
         self.sync_audio_rate();
     }
 
-    fn status(&self) -> Option<String> {
-        let mut s = format!(
-            "save {} ({})",
+    fn save(&self) -> Option<SaveInfo> {
+        let kind = format!(
+            "{} ({})",
             mgba_label(self.savedata_type()),
             self.save_source.label()
         );
-        if self.save_status.error.borrow().is_some() {
-            s.push_str(", WRITE FAILED");
-        }
-        Some(s)
+        Some(SaveInfo::of(kind, &self.battery))
     }
 }
 
 impl Drop for GbaCore {
     fn drop(&mut self) {
         let c = self.core.as_ptr();
-        // SAFETY: deinit unmaps and closes the save VFile (which writes it
-        // out if it changed) and the ROM's, then frees the core. Our
-        // buffers are freed after this.
+        // SAFETY: deinit unmaps and closes the save VFile (which persists
+        // it if it changed) and the ROM's, then frees the core. Our
+        // buffers, and the battery (which reports a failed write when
+        // dropped), are freed after this.
         unsafe {
             m::mCoreConfigDeinit(&mut (*c).config);
             (*c).deinit.unwrap()(c);
-        }
-        if let Some(e) = self.save_status.error.borrow().as_deref() {
-            eprintln!("emuneko: GBA save not written: {e}");
         }
     }
 }

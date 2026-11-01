@@ -1,13 +1,12 @@
 //! The save file handed to mGBA: our own `VFile` backed by a heap buffer,
-//! persisted with atomic writes.
+//! persisted through the frontend's [`Battery`] (which does the atomic file
+//! writes, see `crate::saves`).
 //!
 //! mGBA never touches the disk for saves. It maps our buffer, lets the game
 //! write through the pointer, and ~15 frames after the last write calls
 //! `sync` (`GBASavedataClean`), then writes the RTC trailer if the cart has
-//! one. We persist on `sync`, on any write past the chip data (the trailer)
-//! and on `close`: write `<path>.tmp`, fsync, rename over `<path>`, fsync
-//! the directory. A crash leaves either the old or the new save, never a
-//! mix, and never an unrelated half-written file.
+//! one. We hand the bytes to the battery on `sync`, on any write past the
+//! chip data (the trailer) and on `close`.
 //!
 //! Ownership: [`SaveFile::into_vfile`] gives mGBA a `Box::into_raw` pointer;
 //! mGBA keeps it as `savedata.realVf` and calls `close` exactly once (in
@@ -24,39 +23,23 @@
 //! Every callback catches panics and returns a failure value instead of
 //! unwinding into C.
 
-use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_void};
-use std::fs;
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 
 use mgba_sys as m;
 
+use crate::saves::Battery;
+
 /// Capacity floor: 128 KiB flash plus room for mGBA's 16-byte RTC trailer
 /// (written at `size & !0xFF`).
 const MIN_CAPACITY: usize = 0x2_0000 + 0x100;
 
-/// What the core reports about the save file (shared with [`GbaCore`]).
-///
-/// [`GbaCore`]: super::GbaCore
-#[derive(Debug, Default)]
-pub struct SaveStatus {
-    /// Successful writes to disk.
-    pub writes: Cell<u64>,
-    /// The last write failure, cleared by the next successful write.
-    pub error: RefCell<Option<String>>,
-}
-
 #[cfg(test)]
 thread_local! {
     /// SaveFiles alive on this thread (tests check close frees exactly once).
-    pub static LIVE: Cell<isize> = const { Cell::new(0) };
-    /// Fail the next persist after the temp file is written, before the
-    /// rename (atomicity test).
-    pub static FAIL_BEFORE_RENAME: Cell<bool> = const { Cell::new(false) };
+    pub static LIVE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
 /// mGBA's `struct VFile` followed by our state. `#[repr(C)]` with `d`
@@ -76,10 +59,8 @@ pub struct SaveFile {
     /// Size of the last mapping: the chip. Writes at or past it are the RTC
     /// trailer, which mGBA writes after `sync`, so they persist at once.
     chip: usize,
-    path: PathBuf,
-    /// What's on disk (`None`: no file yet).
-    disk: Option<Vec<u8>>,
-    status: Rc<SaveStatus>,
+    /// Where the bytes go (shared with the core, for status).
+    battery: Rc<Battery>,
 }
 
 fn alloc(cap: usize) -> *mut u8 {
@@ -94,9 +75,10 @@ unsafe fn free(buf: *mut u8, cap: usize) {
 }
 
 impl SaveFile {
-    /// A save file for `path` whose current contents are `disk` (`None` if
-    /// it doesn't exist yet). Nothing is written until the game saves.
-    pub fn new(path: &Path, disk: Option<Vec<u8>>, status: Rc<SaveStatus>) -> Box<SaveFile> {
+    /// A save file starting with what `battery` holds (empty if nothing
+    /// yet). Nothing is written until the game saves.
+    pub fn new(battery: Rc<Battery>) -> Box<SaveFile> {
+        let disk = battery.stored();
         let len = disk.as_ref().map_or(0, Vec::len);
         let cap = len.max(MIN_CAPACITY).next_multiple_of(0x100);
         let buf = alloc(cap);
@@ -125,9 +107,7 @@ impl SaveFile {
             pos: 0,
             mapped: None,
             chip: usize::MAX,
-            path: path.to_path_buf(),
-            disk,
-            status,
+            battery,
         })
     }
 
@@ -180,36 +160,18 @@ impl SaveFile {
     }
 
     fn fail(&self, msg: String) {
-        if std::env::var_os("EMUNEKO_MGBA_LOG").is_some() {
-            eprintln!("[save] {msg}");
-        }
-        *self.status.error.borrow_mut() = Some(msg);
+        self.battery.fail(msg);
     }
 
-    /// Write the current contents to disk if they differ from what's there.
-    /// A missing file isn't created for an all-0xFF (blank) save.
+    /// Hand the current contents to the battery (which writes only if they
+    /// changed). An all-0xFF chip is blank, not a save: no file is created
+    /// for it.
     fn persist(&mut self) -> bool {
         let data = self.data();
-        let unchanged = match &self.disk {
-            Some(d) => d.as_slice() == data,
-            None => data.iter().all(|&b| b == 0xFF),
-        };
-        if unchanged {
+        if !self.battery.exists() && data.iter().all(|&b| b == 0xFF) {
             return true;
         }
-        let data = data.to_vec();
-        match write_atomic(&self.path, &data) {
-            Ok(()) => {
-                self.disk = Some(data);
-                self.status.writes.set(self.status.writes.get() + 1);
-                *self.status.error.borrow_mut() = None;
-                true
-            }
-            Err(e) => {
-                self.fail(format!("writing {}: {e}", self.path.display()));
-                false
-            }
-        }
+        self.battery.persist(data)
     }
 }
 
@@ -227,38 +189,6 @@ impl Drop for SaveFile {
         // SAFETY: allocated by `alloc(cap)`; dropped once (we're in Drop).
         unsafe { free(self.buf, self.cap) };
     }
-}
-
-/// `<path>.tmp` with exactly `data`, fsynced, then renamed over `path`,
-/// then the directory fsynced so the rename itself is durable.
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-        #[cfg(test)]
-        if FAIL_BEFORE_RENAME.with(|f| f.replace(false)) {
-            return Err(std::io::Error::other("injected failure before rename"));
-        }
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return result;
-    }
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    };
-    // Best effort: the data is already safely in place under its name.
-    if let Ok(d) = fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
 }
 
 /// Run a callback body on our `SaveFile`, mapping a panic to `fallback`.
@@ -391,17 +321,23 @@ unsafe extern "C" fn vf_sync(vf: *mut m::VFile, _buffer: *mut c_void, _size: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saves::FileStore;
+    use crate::saves::file::FAIL_BEFORE_RENAME;
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
     /// Calls through the VFile function pointers, like mGBA does.
     struct Vf(*mut m::VFile);
 
     impl Vf {
-        fn new(path: &Path, disk: Option<Vec<u8>>) -> (Vf, Rc<SaveStatus>) {
-            let status = Rc::new(SaveStatus::default());
-            (
-                Vf(SaveFile::new(path, disk, status.clone()).into_vfile()),
-                status,
-            )
+        /// A VFile on a battery stored at `path`, which holds `disk`.
+        fn new(path: &Path, disk: Option<Vec<u8>>) -> (Vf, Rc<Battery>) {
+            if let Some(d) = disk {
+                fs::write(path, d).unwrap();
+            }
+            let battery = Rc::new(Battery::open(FileStore::new(path)).unwrap());
+            (Vf(SaveFile::new(battery.clone()).into_vfile()), battery)
         }
         fn d(&self) -> &m::VFile {
             unsafe { &*self.0 }
@@ -515,7 +451,7 @@ mod tests {
         let p = vf.map(0x8000);
         vf.seek(vf.cap() as i64, libc::SEEK_SET);
         assert_eq!(vf.write(&[1]), -1);
-        assert!(status.error.borrow().is_some());
+        assert!(status.error().is_some());
         vf.unmap(p, 0x8000);
         assert!(vf.close());
     }
@@ -552,10 +488,10 @@ mod tests {
         assert_eq!(on_disk.len(), 512);
         assert_eq!(on_disk[0], 0);
         assert!(!d.join("a.sav.tmp").exists());
-        assert_eq!(status.writes.get(), 1);
+        assert_eq!(status.writes(), 1);
         // No change: no write.
         assert!(vf.sync());
-        assert_eq!(status.writes.get(), 1);
+        assert_eq!(status.writes(), 1);
         // Injected failure between temp file and rename: old file intact,
         // no temp left, error recorded.
         unsafe { *p = 1 };
@@ -563,11 +499,11 @@ mod tests {
         assert!(!vf.sync());
         assert_eq!(fs::read(&path).unwrap(), on_disk);
         assert!(!d.join("a.sav.tmp").exists());
-        assert!(status.error.borrow().as_ref().unwrap().contains("injected"));
+        assert!(status.error().unwrap().contains("injected"));
         // Next sync succeeds and clears the error.
         assert!(vf.sync());
         assert_eq!(fs::read(&path).unwrap()[0], 1);
-        assert!(status.error.borrow().is_none());
+        assert!(status.error().is_none());
         vf.unmap(p, 512);
         assert!(vf.close());
     }
@@ -583,7 +519,7 @@ mod tests {
         assert!(vf.close());
         assert_eq!(LIVE.with(Cell::get), before);
         assert_eq!(fs::read(&path).unwrap(), vec![0x12; 100]);
-        assert_eq!(status.writes.get(), 1);
+        assert_eq!(status.writes(), 1);
     }
 
     #[test]
@@ -608,7 +544,7 @@ mod tests {
         let (vf, status) = Vf::new(&path, None);
         vf.write(&[0; 10]);
         assert!(!vf.sync());
-        assert!(status.error.borrow().as_ref().unwrap().contains("a.sav"));
+        assert!(status.error().unwrap().contains("a.sav"));
         assert!(!vf.close());
     }
 }

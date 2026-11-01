@@ -15,6 +15,7 @@ use tetanes_core::{
 use super::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
 use crate::input::{PadButton, PadState};
 use crate::named::{Named, named_enum};
+use crate::saves::{Battery, SaveInfo, Settle};
 
 named_enum! {
     /// NES controller (player 1).
@@ -104,6 +105,19 @@ pub struct TetanesCore {
     /// This frame's samples, copied out of tetanes so the frame and audio
     /// can be borrowed at the same time.
     audio: Vec<f32>,
+    /// The cart's battery save; `None` for a cart without a battery.
+    save: Option<NesSave>,
+}
+
+/// Battery-backed PRG-RAM (plus any board state tetanes keeps with it), as
+/// raw bytes: the same `.sav` other NES emulators use. tetanes doesn't
+/// signal when a game has finished saving, so [`Settle`] waits for the RAM
+/// to stop changing.
+struct NesSave {
+    battery: Battery,
+    settle: Settle,
+    /// Bytes of save memory.
+    size: usize,
 }
 
 impl TetanesCore {
@@ -112,8 +126,14 @@ impl TetanesCore {
     /// (mixing from power-on keeps the APU's output in sync); call
     /// `set_audio` to change or disable it.
     /// `zipped` is `(file name, bytes)` for a ROM read out of an archive;
-    /// otherwise the ROM is loaded from `rom` directly.
-    pub fn load(rom: &Path, zipped: Option<(&str, &[u8])>, ntsc: bool) -> Result<Self> {
+    /// otherwise the ROM is loaded from `rom` directly. `battery` is used
+    /// only if the cart has one.
+    pub fn load(
+        rom: &Path,
+        zipped: Option<(&str, &[u8])>,
+        ntsc: bool,
+        battery: Battery,
+    ) -> Result<Self> {
         let mut cfg = Config::default();
         cfg.filter = if ntsc {
             VideoFilter::Ntsc
@@ -129,12 +149,34 @@ impl TetanesCore {
             Some((name, mut data)) => deck.load_rom(name, &mut data),
         }
         .with_context(|| format!("loading ROM {}", rom.display()))?;
+        // `sram()` is empty without a battery. A stored save of another
+        // size is copied as far as it fits; the next write fixes the size.
+        let save = (!deck.sram().is_empty()).then(|| {
+            if let Some(d) = battery.stored() {
+                deck.set_sram(&d);
+            }
+            let ram = deck.sram();
+            NesSave {
+                size: ram.len(),
+                settle: Settle::new(ram),
+                battery,
+            }
+        });
         Ok(Self {
             deck,
             rate: Some(Apu::DEFAULT_SAMPLE_RATE as u32),
             apu_rate: Apu::DEFAULT_SAMPLE_RATE as u32,
             audio: Vec::new(),
+            save,
         })
+    }
+}
+
+impl Drop for TetanesCore {
+    fn drop(&mut self) {
+        if let Some(s) = &self.save {
+            s.battery.persist(self.deck.sram());
+        }
     }
 }
 
@@ -174,6 +216,12 @@ impl Core for TetanesCore {
             joypad.set_button(JoypadBtnState::from(b), pad.contains(b));
         }
         let _ = self.deck.clock_frame()?;
+        if let Some(s) = &mut self.save {
+            let ram = self.deck.sram();
+            if s.settle.tick(ram) {
+                s.battery.persist(ram);
+            }
+        }
         self.audio.clear();
         let audio = match self.rate {
             Some(sample_rate) => {
@@ -198,14 +246,110 @@ impl Core for TetanesCore {
     fn reset(&mut self) {
         self.deck.reset(ResetKind::Soft);
     }
+
+    fn save(&self) -> Option<SaveInfo> {
+        let s = self.save.as_ref()?;
+        Some(SaveInfo::of(
+            format!("battery RAM {}K", s.size.div_ceil(1024)),
+            &s.battery,
+        ))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cores::status_line;
     use crate::named::Named;
+    use crate::saves::{MemStore, SETTLE_FRAMES};
     use serde::Deserialize;
     use serde::de::value::{Error, StrDeserializer};
+
+    /// A 16K NROM cart (`battery`: header flag 6 bit 1) whose program keeps
+    /// a boot counter at $6000, initialized via a magic byte at $6001, then
+    /// spins: LDA $6001 / CMP #$A5 / BEQ +10 / LDA #0 / STA $6000 /
+    /// LDA #$A5 / STA $6001 / INC $6000 / JMP * / (RTI for NMI and IRQ).
+    fn counter_rom(battery: bool) -> Vec<u8> {
+        let mut rom = vec![0x4E, 0x45, 0x53, 0x1A, 1, 1, if battery { 0x02 } else { 0 }];
+        rom.resize(16, 0);
+        let mut prg = vec![0xEA; 0x4000];
+        let code = [
+            0xAD, 0x01, 0x60, 0xC9, 0xA5, 0xF0, 0x0A, 0xA9, 0x00, 0x8D, 0x00, 0x60, 0xA9, 0xA5,
+            0x8D, 0x01, 0x60, 0xEE, 0x00, 0x60, 0x4C, 0x14, 0x80, 0x40,
+        ];
+        prg[..code.len()].copy_from_slice(&code);
+        prg[0x3FFA..].copy_from_slice(&[0x17, 0x80, 0x00, 0x80, 0x17, 0x80]);
+        rom.extend(prg);
+        rom.extend(vec![0; 0x2000]);
+        rom
+    }
+
+    fn boot(rom: &[u8], store: &MemStore) -> TetanesCore {
+        let battery = Battery::open(store.clone()).unwrap();
+        TetanesCore::load(Path::new("t.nes"), Some(("t.nes", rom)), false, battery).unwrap()
+    }
+
+    fn frames(core: &mut TetanesCore, n: u32) {
+        for _ in 0..n {
+            core.step(PadState::default()).unwrap();
+        }
+    }
+
+    fn counter(store: &MemStore) -> Option<(u8, u8, usize)> {
+        store.data.borrow().as_ref().map(|d| (d[0], d[1], d.len()))
+    }
+
+    #[test]
+    fn battery_ram_is_saved_after_it_settles_and_reloaded() {
+        let rom = counter_rom(true);
+        let store = MemStore::default();
+        let mut core = boot(&rom, &store);
+        assert_eq!(status_line(&core).as_deref(), Some("save battery RAM 8K"));
+        frames(&mut core, 2);
+        assert_eq!(counter(&store), None, "not until the RAM settles");
+        frames(&mut core, SETTLE_FRAMES + 1);
+        assert_eq!(counter(&store), Some((1, 0xA5, 0x2000)));
+        drop(core);
+        let mut core = boot(&rom, &store);
+        frames(&mut core, SETTLE_FRAMES + 3);
+        assert_eq!(counter(&store), Some((2, 0xA5, 0x2000)));
+    }
+
+    #[test]
+    fn drop_saves_without_waiting() {
+        let rom = counter_rom(true);
+        let store = MemStore::default();
+        let mut core = boot(&rom, &store);
+        frames(&mut core, 2);
+        drop(core);
+        assert_eq!(counter(&store), Some((1, 0xA5, 0x2000)));
+    }
+
+    #[test]
+    fn write_failure_shows_in_status() {
+        let rom = counter_rom(true);
+        let store = MemStore::default();
+        *store.fail.borrow_mut() = Some("disk full".into());
+        let mut core = boot(&rom, &store);
+        frames(&mut core, SETTLE_FRAMES + 3);
+        assert_eq!(
+            status_line(&core).as_deref(),
+            Some("save battery RAM 8K, WRITE FAILED")
+        );
+        *store.fail.borrow_mut() = None;
+        drop(core);
+        assert_eq!(counter(&store), Some((1, 0xA5, 0x2000)), "retried on drop");
+    }
+
+    #[test]
+    fn cart_without_battery_has_no_save() {
+        let store = MemStore::with(&[7; 0x2000]);
+        let mut core = boot(&counter_rom(false), &store);
+        assert_eq!(core.save(), None);
+        frames(&mut core, SETTLE_FRAMES + 3);
+        drop(core);
+        assert_eq!(counter(&store), Some((7, 7, 0x2000)), "store untouched");
+    }
 
     #[test]
     fn names_match_serde() {

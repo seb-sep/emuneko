@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::GbaCore;
-use super::vfile::{FAIL_BEFORE_RENAME, LIVE};
-use crate::cores::Core;
+use super::vfile::LIVE;
+use crate::cores::{Core, status_line};
 use crate::input::PadState;
+use crate::saves::file::FAIL_BEFORE_RENAME;
+use crate::saves::{Battery, FileStore};
 
 const REPORT: u32 = 0x0200_0000;
 const MAGIC: u32 = 0x5455_4D45;
@@ -121,7 +123,12 @@ impl Rom {
     }
 
     fn boot(self, save: &Path) -> GbaCore {
-        GbaCore::load(self.bytes(), save, None).unwrap()
+        GbaCore::load(
+            self.bytes(),
+            Battery::open(FileStore::new(save)).unwrap(),
+            None,
+        )
+        .unwrap()
     }
 
     /// The exact save file after boot `n`.
@@ -233,7 +240,7 @@ fn one_boot(rom: Rom, sav: &Path, n: u32) -> Report {
     assert!(core.save_writes() >= 1);
     assert_eq!(core.save_error(), None);
     assert!(
-        core.status()
+        status_line(&core)
             .unwrap()
             .starts_with(&format!("save {}", rom.label()))
     );
@@ -248,7 +255,11 @@ fn new_game_saves_via_sync_with_exact_size() {
         let d = tmpdir(&format!("new-{}", rom.file()));
         let sav = d.join("game.sav");
         let mut core = rom.boot(&sav);
-        assert_eq!(core.status().unwrap(), rom.first_status(), "{rom:?} before");
+        assert_eq!(
+            status_line(&core).unwrap(),
+            rom.first_status(),
+            "{rom:?} before"
+        );
         let r = run(&mut core);
         assert_eq!((r.boots_before, r.boots_after), (0, 1), "{rom:?}");
         // Nothing is written before mGBA's sync, which comes ~15 frames
@@ -272,7 +283,7 @@ fn reload_counts_up_across_fresh_cores() {
         // Later boots take the type from the file.
         let core = rom.boot(&sav);
         assert_eq!(
-            core.status().unwrap(),
+            status_line(&core).unwrap(),
             format!("save {} (from .sav size)", rom.label()),
             "{rom:?}"
         );
@@ -383,7 +394,7 @@ fn write_failure_keeps_old_save_and_is_reported() {
     run(&mut core);
     frames(&mut core, SETTLE);
     let err = core.save_error();
-    let status = core.status().unwrap();
+    let status = status_line(&core).unwrap();
     drop(core);
     fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(err.is_some_and(|e| e.contains("game.sav")));
@@ -404,7 +415,7 @@ fn failed_sync_is_flushed_on_close() {
     run(&mut core);
     frames(&mut core, SETTLE);
     assert!(core.save_error().is_some_and(|e| e.contains("injected")));
-    assert!(core.status().unwrap().ends_with("WRITE FAILED"));
+    assert!(status_line(&core).unwrap().ends_with("WRITE FAILED"));
     assert_file(&sav, &Rom::Sram.image(1));
     // mGBA doesn't retry until the game writes again; close does.
     drop(core);
