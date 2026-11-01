@@ -108,7 +108,9 @@ pub fn start() -> Result<(), JsValue> {
     picker.set_text_content(Some("Load GBA ROM"));
     let input: HtmlInputElement = doc.create_element("input")?.dyn_into()?;
     input.set_type("file");
-    input.set_accept(".gba,.agb,.bin");
+    // No `accept` filter: iOS only allows file types it knows, and it
+    // doesn't know .gba, so it greys every ROM out. `load` checks the
+    // header instead.
     picker.append_child(&input)?;
 
     let canvas: HtmlCanvasElement = doc.create_element("canvas")?.dyn_into()?;
