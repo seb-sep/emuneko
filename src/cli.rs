@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context, Result, bail};
 
 use crate::config::{self, Config, doc};
-use crate::cores::CONSOLES;
+use crate::cores::consoles;
 
 #[derive(clap::Args, Debug)]
 pub struct ConfigCmd {
@@ -48,7 +48,7 @@ pub enum Action {
 pub fn run(cmd: ConfigCmd, action: Action) -> Result<ExitCode> {
     match action {
         Action::Guide => {
-            println!("{}", doc::guide(CONSOLES));
+            println!("{}", doc::guide(consoles()));
             Ok(ExitCode::SUCCESS)
         }
         Action::Validate => validate(cmd.config),
@@ -106,7 +106,7 @@ fn load(explicit: Option<PathBuf>) -> Result<(Config, Option<PathBuf>), ExitCode
             },
         },
     };
-    let problems = cfg.problems(CONSOLES);
+    let problems = cfg.problems(consoles());
     if !problems.is_empty() {
         return Err(report(&shown, &problems));
     }
@@ -145,7 +145,7 @@ fn show(explicit: Option<PathBuf>) -> Result<ExitCode> {
         Some(p) => doc::Source::File(p),
         None => doc::Source::Missing(missing.as_deref()),
     };
-    print!("{}", doc::show(&cfg, source, CONSOLES)?);
+    print!("{}", doc::show(&cfg, source, consoles())?);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -185,7 +185,7 @@ fn write_default(path: &Path, force: bool) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e).with_context(|| format!("writing {}", path.display())),
     };
-    file.write_all(doc::default_file(CONSOLES).as_bytes())
+    file.write_all(doc::default_file(consoles()).as_bytes())
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(true)
 }

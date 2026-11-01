@@ -101,6 +101,8 @@ mod tests {
     use super::*;
     use emuneko_core::cores::gba::GbaButton;
     use emuneko_core::cores::nes::NesButton;
+    use emuneko_core::named::Named;
+    use emuneko_core::rom::{Console, WithButtons};
 
     /// Codes a browser can send (the ones the defaults could need).
     fn codes() -> Vec<String> {
@@ -129,7 +131,7 @@ mod tests {
         v
     }
 
-    fn every_default_key_is_reachable<B: PadButton + Copy>() {
+    fn every_default_key_is_reachable<B: PadButton>() {
         let map = Keymap::<B>::defaults();
         for (b, keys) in &map.0 {
             for k in keys {
@@ -143,8 +145,16 @@ mod tests {
 
     #[test]
     fn defaults_reachable() {
-        every_default_key_is_reachable::<NesButton>();
-        every_default_key_is_reachable::<GbaButton>();
+        struct Check;
+        impl WithButtons for Check {
+            type Output = ();
+            fn with<B: PadButton>(self, _: Console) {
+                every_default_key_is_reachable::<B>();
+            }
+        }
+        for c in Console::ALL {
+            c.with_buttons(Check);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! [`Named`] enums (see `emuneko_core::named`), plus their clap parser.
+//! A clap parser for [`Named`] enums (see `emuneko_core::named`).
 
-pub use emuneko_core::named::*;
+use emuneko_core::named::{Named, doc_line};
 
 /// A clap value parser accepting `T`'s names, with each value's doc as its
 /// `--help` text.

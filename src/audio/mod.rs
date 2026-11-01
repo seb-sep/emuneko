@@ -1,7 +1,7 @@
 //! Audio output: the cpal stream ([`output`]), frame pacing driven by it
 //! ([`pacer`]), rate conversion ([`resample`]), and WAV capture for headless
 //! runs ([`wav`]). Everything here
-//! consumes [`crate::cores::Samples`] and knows nothing about the emulator.
+//! consumes [`emuneko_core::cores::Samples`] and knows nothing about the emulator.
 
 mod output;
 mod pacer;

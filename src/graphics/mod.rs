@@ -10,8 +10,8 @@ pub mod kitty;
 
 pub use halfblock::HalfBlock;
 
-use crate::cores::Frame;
-use crate::named::named_enum;
+use emuneko_core::cores::Frame;
+use emuneko_core::named_enum;
 
 // --------------------------------------------------------------------------
 // Settings (`[graphics]` in the config, `--renderer` / `--kitty-transmit`)

@@ -19,7 +19,7 @@
 //! into their types ([`Command`], each console's [`PadButton`] enum,
 //! [`RendererMode`], [`TransmitMode`]) and neither of them knows it exists.
 //! Unknown sections, keys and values are serde errors with line numbers.
-//! It knows no consoles either: callers pass the list (`cores::CONSOLES`) as
+//! It knows no consoles either: callers pass the list (`cores::consoles()`) as
 //! [`Console`]s, built with [`Console::of`].
 //!
 //! - [`bindings`]: resolving the file into a [`Keymap`] for one console.
@@ -35,8 +35,9 @@ use serde::de::IgnoredAny;
 use toml::Spanned;
 
 use crate::graphics::{RendererMode, TransmitMode};
-use crate::input::{Command, Keymap, PadButton};
-use crate::named::Named;
+use crate::input::{Command, Keymap};
+use emuneko_core::named::Named;
+use emuneko_core::pad::PadButton;
 
 mod bindings;
 pub mod doc;

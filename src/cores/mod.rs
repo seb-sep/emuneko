@@ -1,29 +1,40 @@
-//! The cores, from `emuneko_core::cores`, plus what ties them to the config:
-//! the console registry and resolving a console's key map.
+//! What ties the cores to the config: the consoles whose `[bind.*]`
+//! sections exist, and resolving a console's key map.
+
+use std::sync::LazyLock;
 
 use anyhow::Result;
+use emuneko_core::pad::PadButton;
+use emuneko_core::rom::{self, WithButtons};
 
 use crate::config::{Config, Console};
-use crate::input::{Keymap, PadButton};
+use crate::input::Keymap;
 
-pub use emuneko_core::cores::*;
-
-// --------------------------------------------------------------------------
-// Console registry
-// --------------------------------------------------------------------------
-
-/// Every console the config knows: its `[bind.<name>]` section is accepted
-/// and checked even when another console is running. Adding one here is all
-/// the config needs.
-pub const CONSOLES: &[Console] = &[
-    Console::of::<nes::NesButton>(),
-    Console::of::<gba::GbaButton>(),
-];
+/// Every console emuneko knows (from `emuneko_core::rom::Console`, whether
+/// or not this build can play it): its `[bind.<name>]` section is accepted
+/// and checked even when another console is running.
+pub fn consoles() -> &'static [Console] {
+    static ALL: LazyLock<Vec<Console>> = LazyLock::new(|| {
+        use emuneko_core::named::Named;
+        struct Of;
+        impl WithButtons for Of {
+            type Output = Console;
+            fn with<B: PadButton>(self, _: rom::Console) -> Console {
+                Console::of::<B>()
+            }
+        }
+        rom::Console::ALL
+            .iter()
+            .map(|c| c.with_buttons(Of))
+            .collect()
+    });
+    &ALL
+}
 
 /// Resolve `cfg` for console `B`, after rejecting unknown `[bind.*]`
 /// sections and checking every known console's bindings.
 pub fn keymap<B: PadButton>(cfg: &Config) -> Result<Keymap<B>> {
-    cfg.check(CONSOLES)?;
+    cfg.check(consoles())?;
     cfg.keymap::<B>()
 }
 
@@ -32,6 +43,7 @@ mod tests {
     use super::*;
     use crate::input::keys::PhysKey;
     use crate::input::{Action, Command};
+    use emuneko_core::cores::{gba, nes};
     use nes::NesButton;
 
     fn nes(toml: &str) -> Result<Keymap<NesButton>> {
@@ -44,7 +56,7 @@ mod tests {
 
     #[test]
     fn defaults_are_valid() {
-        assert!(Config::default().problems(CONSOLES).is_empty());
+        assert!(Config::default().problems(consoles()).is_empty());
     }
 
     #[test]
@@ -54,8 +66,8 @@ mod tests {
         let gba = |t: &str| keymap::<gba::GbaButton>(&Config::parse(t).unwrap()).unwrap();
         assert_eq!(gba(text), gba(""));
         let cfg = Config::parse(text).unwrap();
-        assert!(cfg.problems(CONSOLES).is_empty());
-        for c in CONSOLES {
+        assert!(cfg.problems(consoles()).is_empty());
+        for c in consoles() {
             assert!(text.contains(&format!("[bind.{}]", c.name)), "{}", c.name);
         }
         assert!(text.contains("[graphics]\n"));
@@ -63,7 +75,7 @@ mod tests {
         // It's exactly what `emuneko config init` writes.
         assert_eq!(
             text,
-            crate::config::doc::default_file(CONSOLES),
+            crate::config::doc::default_file(consoles()),
             "config.example.toml is stale: regenerate it with \
              `cargo run -- config init --force --config config.example.toml`"
         );

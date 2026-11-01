@@ -18,7 +18,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::cores::{Channels, Samples};
+use emuneko_core::cores::{Channels, Samples};
 
 /// Values per frame in the ring (L, R).
 const RING_CH: usize = 2;
@@ -262,7 +262,7 @@ fn fill<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cores::AudioFormat;
+    use emuneko_core::cores::AudioFormat;
 
     fn mono(v: &[f32]) -> Samples<'_> {
         let f = AudioFormat {

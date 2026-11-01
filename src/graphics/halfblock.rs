@@ -6,7 +6,7 @@
 //! re-emitted, and redundant SGR color sequences are skipped.
 
 use super::{Rendered, Renderer, Stats};
-use crate::cores::{BYTES_PER_PIXEL, Frame};
+use emuneko_core::cores::{BYTES_PER_PIXEL, Frame};
 
 pub type Rgb = [u8; 3];
 

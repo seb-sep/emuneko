@@ -15,14 +15,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
 
-use crate::named::named_enum;
+use emuneko_core::named_enum;
 
 pub mod keys;
 pub mod kitty;
 
 use keys::{Edge, KeyEvent, Mods, PhysKey};
 
-pub use emuneko_core::pad::{PadButton, PadState};
+use emuneko_core::pad::{PadButton, PadState};
 
 // --------------------------------------------------------------------------
 // Emulator commands
@@ -170,7 +170,7 @@ impl<B: PadButton> InputState<B> {
 #[cfg(test)]
 pub(crate) mod test_pad {
     use super::PadButton;
-    use crate::named::named_enum;
+    use emuneko_core::named_enum;
 
     named_enum! {
         /// Toy pad.
@@ -217,7 +217,7 @@ pub(crate) mod test_pad {
 mod tests {
     use super::test_pad::Btn;
     use super::*;
-    use crate::named::Named;
+    use emuneko_core::named::Named;
 
     fn state() -> InputState<Btn> {
         let mut km = Keymap::default();

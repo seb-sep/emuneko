@@ -14,7 +14,7 @@
 //! unaffected. The phase carries across calls and across rate changes, so a
 //! switch from 32768 to 65536 Hz is seamless.
 
-use crate::cores::{AudioFormat, Samples};
+use emuneko_core::cores::{AudioFormat, Samples};
 
 pub struct Resampler {
     out_rate: u32,
@@ -128,7 +128,7 @@ fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cores::Channels;
+    use emuneko_core::cores::Channels;
     use std::f64::consts::TAU;
 
     fn fmt(rate: u32, channels: Channels) -> AudioFormat {

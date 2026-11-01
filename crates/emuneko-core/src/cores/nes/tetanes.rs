@@ -1,7 +1,4 @@
-//! The NES core: tetanes behind the [`Core`] trait, plus the NES button enum.
-//! Nothing outside this module knows about tetanes or NES video/audio specs.
-
-use std::path::Path;
+//! [`TetanesCore`]: tetanes behind the [`Core`] trait.
 
 use anyhow::{Context, Result};
 use tetanes_core::{
@@ -12,62 +9,11 @@ use tetanes_core::{
     video::VideoFilter,
 };
 
-use super::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
-use crate::named::{Named, named_enum};
-use crate::pad::{PadButton, PadState};
+use super::NesButton;
+use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
+use crate::named::Named;
+use crate::pad::PadState;
 use crate::saves::{Battery, SaveInfo, Settle};
-
-named_enum! {
-    /// NES controller (player 1).
-    pub enum NesButton {
-        /// Up on the D-pad.
-        Up = "up",
-        /// Down on the D-pad.
-        Down = "down",
-        /// Left on the D-pad.
-        Left = "left",
-        /// Right on the D-pad.
-        Right = "right",
-        /// A (the right face button).
-        A = "a",
-        /// B (the left face button).
-        B = "b",
-        /// Select.
-        Select = "select",
-        /// Start.
-        Start = "start",
-    }
-}
-
-impl PadButton for NesButton {
-    const CONSOLE: &'static str = "nes";
-
-    fn label(self) -> &'static str {
-        match self {
-            NesButton::Up => "↑",
-            NesButton::Down => "↓",
-            NesButton::Left => "←",
-            NesButton::Right => "→",
-            NesButton::A => "A",
-            NesButton::B => "B",
-            NesButton::Select => "Sel",
-            NesButton::Start => "St",
-        }
-    }
-
-    fn default_keys(self) -> &'static [&'static str] {
-        match self {
-            NesButton::Up => &["up", "w"],
-            NesButton::Down => &["down", "s"],
-            NesButton::Left => &["left", "a"],
-            NesButton::Right => &["right", "d"],
-            NesButton::A => &["x", "k"],
-            NesButton::B => &["z", "j"],
-            NesButton::Select => &["backspace", "space", "shift"],
-            NesButton::Start => &["enter", "kpenter"],
-        }
-    }
-}
 
 impl From<NesButton> for JoypadBtnState {
     fn from(b: NesButton) -> Self {
@@ -121,19 +67,13 @@ struct NesSave {
 }
 
 impl TetanesCore {
-    /// Load an iNES ROM. `ntsc` selects tetanes' NTSC composite filter
-    /// instead of raw palette colors. Audio starts on at tetanes' default rate
-    /// (mixing from power-on keeps the APU's output in sync); call
-    /// `set_audio` to change or disable it.
-    /// `zipped` is `(file name, bytes)` for a ROM read out of an archive;
-    /// otherwise the ROM is loaded from `rom` directly. `battery` is used
-    /// only if the cart has one.
-    pub fn load(
-        rom: &Path,
-        zipped: Option<(&str, &[u8])>,
-        ntsc: bool,
-        battery: Battery,
-    ) -> Result<Self> {
+    /// Load an iNES ROM image named `name` (for messages and tetanes'
+    /// mapper lookup). `ntsc` selects tetanes' NTSC composite filter
+    /// instead of raw palette colors. Audio starts on at tetanes' default
+    /// rate (mixing from power-on keeps the APU's output in sync); call
+    /// `set_audio` to change or disable it. `battery` is used only if the
+    /// cart has one.
+    pub fn load(name: &str, mut rom: &[u8], ntsc: bool, battery: Battery) -> Result<Self> {
         let mut cfg = Config::default();
         cfg.filter = if ntsc {
             VideoFilter::Ntsc
@@ -144,11 +84,8 @@ impl TetanesCore {
             .with_headless_mode(HeadlessMode::empty())
             .with_sram_dir(None);
         let mut deck = ControlDeck::with_config(cfg);
-        match zipped {
-            None => deck.load_rom_path(rom),
-            Some((name, mut data)) => deck.load_rom(name, &mut data),
-        }
-        .with_context(|| format!("loading ROM {}", rom.display()))?;
+        deck.load_rom(name, &mut rom)
+            .with_context(|| format!("loading NES ROM {name}"))?;
         // `sram()` is empty without a battery. A stored save of another
         // size is copied as far as it fits; the next write fixes the size.
         let save = (!deck.sram().is_empty()).then(|| {
@@ -169,12 +106,6 @@ impl TetanesCore {
             audio: Vec::new(),
             save,
         })
-    }
-
-    /// [`load`](Self::load) a ROM already in memory, named `name` (for
-    /// messages and tetanes' mapper lookup).
-    pub fn from_bytes(name: &str, data: &[u8], ntsc: bool, battery: Battery) -> Result<Self> {
-        Self::load(Path::new(name), Some((name, data)), ntsc, battery)
     }
 }
 
@@ -266,10 +197,7 @@ impl Core for TetanesCore {
 mod tests {
     use super::*;
     use crate::cores::status_line;
-    use crate::named::Named;
     use crate::saves::{MemStore, SETTLE_FRAMES};
-    use serde::Deserialize;
-    use serde::de::value::{Error, StrDeserializer};
 
     /// A 16K NROM cart (`battery`: header flag 6 bit 1) whose program keeps
     /// a boot counter at $6000, initialized via a magic byte at $6001, then
@@ -292,7 +220,7 @@ mod tests {
 
     fn boot(rom: &[u8], store: &MemStore) -> TetanesCore {
         let battery = Battery::open(store.clone()).unwrap();
-        TetanesCore::load(Path::new("t.nes"), Some(("t.nes", rom)), false, battery).unwrap()
+        TetanesCore::load("t.nes", rom, false, battery).unwrap()
     }
 
     fn frames(core: &mut TetanesCore, n: u32) {
@@ -355,13 +283,5 @@ mod tests {
         frames(&mut core, SETTLE_FRAMES + 3);
         drop(core);
         assert_eq!(counter(&store), Some((7, 7, 0x2000)), "store untouched");
-    }
-
-    #[test]
-    fn names_match_serde() {
-        for &b in NesButton::ALL {
-            let parsed = NesButton::deserialize(StrDeserializer::<Error>::new(b.name())).unwrap();
-            assert_eq!(parsed, b);
-        }
     }
 }

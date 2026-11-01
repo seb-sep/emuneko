@@ -43,8 +43,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use flate2::{Compression, write::ZlibEncoder};
 
 use super::{Rendered, Renderer, Stats};
-use crate::cores::{BYTES_PER_PIXEL, Frame};
 use crate::term::{self, Replies};
+use emuneko_core::cores::{BYTES_PER_PIXEL, Frame};
 
 /// Max base64 payload bytes per escape code (protocol limit).
 pub const CHUNK: usize = 4096;
@@ -620,7 +620,7 @@ mod tests {
         let fb = vec![7u8; 256 * 240 * 4];
         let full = Frame::packed(&fb, 256, 240).unwrap();
         let src = full
-            .crop(crate::cores::Rect {
+            .crop(emuneko_core::cores::Rect {
                 x: 0,
                 y: 8,
                 w: 256,

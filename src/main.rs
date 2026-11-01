@@ -8,6 +8,10 @@ mod library;
 mod named;
 mod term;
 
+#[cfg(not(any(feature = "nes", feature = "gba")))]
+compile_error!("emuneko needs at least one console: enable the `nes` and/or `gba` feature");
+
+use emuneko_core::cores::{self as core_api, Core, Frame, VideoSpec};
 use emuneko_core::{rom, saves};
 
 use std::{
@@ -21,11 +25,11 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
 
 use crate::audio::{Audio, Pacer, Resampler, WavDump};
-use crate::cores::{Core, Frame, VideoSpec};
 use crate::graphics::kitty::{GfxQuery, KittyGfx, Transmit};
 use crate::graphics::{HalfBlock, Renderer, RendererMode, Stats, TransmitMode};
 use crate::input::keys::{Edge, KeyboardProtocol, TermEvent};
-use crate::input::{Command, InputState, PadButton, PadState};
+use crate::input::{Command, InputState};
+use emuneko_core::pad::{PadButton, PadState};
 
 /// Sample rate for `--dump-wav`.
 const DUMP_RATE: u32 = 48_000;
@@ -67,7 +71,7 @@ enum Sub {
         roms: Vec<PathBuf>,
         /// Which console the ROMs are for, instead of guessing from the
         /// extension.
-        #[arg(long, value_enum, value_name = "CONSOLE")]
+        #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
         console: Option<rom::Console>,
         /// The game's name (its folder and files, and what `play` matches),
         /// instead of the ROM's file name. Only with a single ROM.
@@ -94,7 +98,7 @@ enum Sub {
 struct Args {
     /// Which console the ROM is for, instead of guessing from the extension
     /// (with `play`: only look among that console's games).
-    #[arg(long, value_enum, value_name = "CONSOLE")]
+    #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
     console: Option<rom::Console>,
 
     /// Battery save file to use. Default: none when playing a ROM file
@@ -233,36 +237,21 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args) -> Result<()> {
         Some(p) => saves::Battery::open(saves::FileStore::new(p))?,
         None => saves::Battery::open(saves::Detached)?,
     };
-    match rom.console {
-        rom::Console::Nes => {
-            anyhow::ensure!(args.bios.is_none(), "--bios only applies to GBA ROMs");
-            let zipped = rom
-                .file
-                .is_none()
-                .then(|| (rom.name.as_str(), &rom.data[..]));
-            let mut core = cores::nes::TetanesCore::load(path, zipped, args.ntsc, battery)?;
-            drop(rom);
-            start(&mut core, args)
-        }
-        rom::Console::Gba => start_gba(path, rom, battery, args),
+    let opts = core_api::Options {
+        ntsc: args.ntsc,
+        bios: args.bios.clone(),
+    };
+    core_api::open(rom, battery, &opts, Start(args))
+}
+
+/// [`start`], for whichever core the ROM needs.
+struct Start<'a>(&'a Args);
+
+impl core_api::WithCore for Start<'_> {
+    type Output = ();
+    fn with<C: Core + 'static>(self, mut core: C) -> Result<()> {
+        start(&mut core, self.0)
     }
-}
-
-#[cfg(feature = "gba")]
-fn start_gba(path: &Path, rom: rom::Rom, battery: saves::Battery, args: &Args) -> Result<()> {
-    anyhow::ensure!(!args.ntsc, "--ntsc only applies to NES ROMs");
-    let mut core = cores::gba::GbaCore::load(rom.data, battery, args.bios.as_deref())
-        .with_context(|| format!("loading GBA ROM {}", path.display()))?;
-    start(&mut core, args)
-}
-
-#[cfg(not(feature = "gba"))]
-fn start_gba(path: &Path, _: rom::Rom, _: saves::Battery, _: &Args) -> Result<()> {
-    anyhow::bail!(
-        "{} is a Game Boy Advance ROM, but this emuneko was built without GBA support \
-         (rebuild with the default `gba` feature)",
-        path.display()
-    )
 }
 
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
@@ -352,7 +341,11 @@ fn start<C: Core>(core: &mut C, args: &Args) -> Result<()> {
 
 /// The part of a frame to show, honoring `--no-crop`.
 fn shown<'a>(frame: Frame<'a>, spec: &VideoSpec, args: &Args) -> Frame<'a> {
-    cores::visible(frame, spec, args.no_crop)
+    if args.no_crop {
+        frame
+    } else {
+        spec.crop(frame)
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -431,7 +424,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         full_total += hb_full.render(&src, true).stats.bytes;
     }
 
-    let status = cores::status_line(&*core);
+    let status = core_api::status_line(&*core);
     // Final frame as a full redraw so the dump is a standalone picture.
     let src = shown(core.frame(), &spec, args);
     let mut hb_out = HalfBlock::new(args.integer_scale);
@@ -495,7 +488,7 @@ fn write_png(path: &std::path::Path, frame: &Frame<'_>) -> Result<()> {
     let mut raw = Vec::with_capacity((w * 3 + 1) * h);
     for y in 0..h {
         raw.push(0); // filter: none
-        for px in frame.row(y).chunks_exact(cores::BYTES_PER_PIXEL) {
+        for px in frame.row(y).chunks_exact(core_api::BYTES_PER_PIXEL) {
             raw.extend_from_slice(&px[..3]);
         }
     }
@@ -804,7 +797,7 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
         // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
         let behind = pacer.behind();
         if !behind {
-            let core_status = show_stats.then(|| cores::status_line(&*core)).flatten();
+            let core_status = show_stats.then(|| core_api::status_line(&*core)).flatten();
             let src = shown(core.frame(), &spec, args);
             let t = Instant::now();
             let r = hb.render(&src, args.no_diff);

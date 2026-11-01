@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::cores::{AudioFormat, Channels, Samples};
+use emuneko_core::cores::{AudioFormat, Channels, Samples};
 
 /// Collects a headless run's audio and writes it as a 16-bit WAV in the
 /// core's format (rate and channel count from the first samples pushed).

@@ -1,24 +1,22 @@
 //! The game being played, whatever the console.
 //!
-//! [`open`] is the only place that knows which consoles exist: it works out
-//! the console of a ROM and wraps that console's [`Core`] in a
-//! [`Running`]. The page drives it through [`Game`], which is object safe
-//! and says nothing about the console, so everything else in this crate
-//! (drawing, sound, keyboard, touch) works for any core.
+//! [`open`] hands a ROM to `emuneko_core::cores::open`, which picks its
+//! core, and wraps whatever comes back in a [`Running`]. The page drives
+//! it through [`Game`], which is object safe and says nothing about the
+//! console, so nothing in this crate (drawing, sound, keyboard, touch)
+//! names a console or a core.
 
 use std::collections::HashSet;
 
 use anyhow::Result;
-use emuneko_core::cores::gba::GbaCore;
-use emuneko_core::cores::nes::TetanesCore;
-use emuneko_core::cores::{self, Core, Frame, Samples, VideoSpec};
+use emuneko_core::cores::{self, Core, Frame, Options, Samples, VideoSpec, WithCore};
 use emuneko_core::named::Named;
 use emuneko_core::pad::PadState;
-use emuneko_core::rom::{self, Console};
+use emuneko_core::rom;
 use emuneko_core::saves::{Battery, Detached};
 
 use crate::keys::Keymap;
-use crate::touch::{Held, Layout, WebPad};
+use crate::touch::{Held, Layout};
 
 /// A loaded game, as the page sees it.
 pub trait Game {
@@ -29,7 +27,7 @@ pub trait Game {
     /// Emulated frames per second.
     fn frame_rate(&self) -> f64;
     /// The touch controls.
-    fn layout(&self) -> &'static Layout;
+    fn layout(&self) -> &Layout;
     /// Which keys do what, in one line.
     fn help(&self) -> String;
     /// `code` (a `KeyboardEvent.code`) presses a button.
@@ -52,17 +50,31 @@ pub trait Game {
 /// for at `sample_rate`. Saves aren't kept yet.
 pub fn open(name: &str, data: Vec<u8>, sample_rate: u32) -> Result<Box<dyn Game>> {
     let rom = rom::from_bytes(name, data, None)?;
-    let battery = Battery::open(Detached)?;
-    Ok(match rom.console {
-        Console::Nes => {
-            let core = TetanesCore::from_bytes(&rom.name, &rom.data, false, battery)?;
-            Box::new(Running::new(rom.name, "NES", core, sample_rate))
-        }
-        Console::Gba => {
-            let core = GbaCore::load(rom.data, battery, None)?;
-            Box::new(Running::new(rom.name, "GBA", core, sample_rate))
-        }
-    })
+    let wrap = Wrap {
+        name: rom.name.clone(),
+        console: rom.console.label(),
+        sample_rate,
+    };
+    cores::open(rom, Battery::open(Detached)?, &Options::default(), wrap)
+}
+
+/// [`Running::new`], for whichever core the ROM needs.
+struct Wrap {
+    name: String,
+    console: &'static str,
+    sample_rate: u32,
+}
+
+impl WithCore for Wrap {
+    type Output = Box<dyn Game>;
+    fn with<C: Core + 'static>(self, core: C) -> Result<Box<dyn Game>> {
+        Ok(Box::new(Running::new(
+            self.name,
+            self.console,
+            core,
+            self.sample_rate,
+        )))
+    }
 }
 
 /// Any core, made into a [`Game`].
@@ -72,12 +84,10 @@ pub struct Running<C: Core> {
     console: &'static str,
     spec: VideoSpec,
     keys: Keymap<C::Button>,
+    layout: Layout,
 }
 
-impl<C: Core> Running<C>
-where
-    C::Button: WebPad + Copy,
-{
+impl<C: Core> Running<C> {
     pub fn new(name: String, console: &'static str, mut core: C, sample_rate: u32) -> Self {
         core.set_audio(Some(sample_rate));
         Running {
@@ -86,14 +96,12 @@ where
             name,
             console,
             keys: Keymap::defaults(),
+            layout: Layout::of::<C::Button>(),
         }
     }
 }
 
-impl<C: Core> Game for Running<C>
-where
-    C::Button: WebPad + Copy,
-{
+impl<C: Core> Game for Running<C> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -106,8 +114,8 @@ where
         self.spec.frame_rate
     }
 
-    fn layout(&self) -> &'static Layout {
-        &C::Button::LAYOUT
+    fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     fn help(&self) -> String {
@@ -144,7 +152,7 @@ where
 
     fn picture(&mut self) -> Frame<'_> {
         let spec = self.spec;
-        cores::visible(self.core.frame(), &spec, false)
+        spec.crop(self.core.frame())
     }
 
     fn status(&self) -> Option<String> {
@@ -179,6 +187,7 @@ mod tests {
         assert_eq!((p.width(), p.height()), size);
     }
 
+    #[cfg(feature = "nes")]
     #[test]
     fn nes_rom() {
         smoke("../roms/nova.nes", "NES", (256, 224));

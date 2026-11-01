@@ -24,8 +24,9 @@ use toml::Spanned;
 
 use super::{Config, line};
 use crate::input::keys::PhysKey;
-use crate::input::{Action, Command, Keymap, PadButton};
-use crate::named::Named;
+use crate::input::{Action, Command, Keymap};
+use emuneko_core::named::Named;
+use emuneko_core::pad::PadButton;
 
 /// `name = keys`, with its line in the file.
 #[derive(Debug)]

@@ -9,16 +9,21 @@ description = "emuneko in the browser: its NES and GBA cores as a Rust single-pa
 crate-type = ["cdylib"]
 
 [dependencies]
-emuneko-core = { path = "../crates/emuneko-core", features = ["gba"] }
+emuneko-core = { path = "../crates/emuneko-core" }
 anyhow = "1"
 # tetanes seeds its RNG through getrandom; in a browser that's
 # crypto.getRandomValues.
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
 # Pinned to the wasm-bindgen CLI that build.sh runs (they must match).
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 console_error_panic_hook = "0.1"
+
+[features]
+default = ["nes", "gba"]
+nes = ["emuneko-core/nes", "dep:getrandom"]
+gba = ["emuneko-core/gba"]
 
 [dependencies.web-sys]
 version = "0.3"
@@ -53,11 +58,3 @@ features = [
     "Window",
     "console",
 ]
-
-[profile.release]
-opt-level = 3
-
-# Its own workspace: it's built for wasm32-unknown-unknown (build.sh), so it
-# stays out of the terminal emulator's `cargo build`/`cargo test --workspace`.
-# Its pure-Rust parts (key and touch mapping) test natively: `cargo test`.
-[workspace]

@@ -1,0 +1,180 @@
+//! The one place that knows which core runs which console.
+//!
+//! A frontend's main loop is generic over [`Core`]; [`open`] picks the core
+//! for a ROM at runtime and hands it to that generic code through
+//! [`WithCore`]. Adding a console means a [`Console`] variant, its button
+//! enum and core, and an arm here; frontends don't change.
+
+use std::path::PathBuf;
+
+use anyhow::{Result, bail};
+
+use super::Core;
+use crate::rom::{Console, Rom};
+use crate::saves::Battery;
+
+/// Load-time settings. Each applies to one console; setting it for another
+/// console's ROM is an error rather than silently ignored.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// NES: tetanes' NTSC composite filter instead of raw palette colors.
+    pub ntsc: bool,
+    /// GBA: boot this BIOS image instead of mGBA's built-in HLE BIOS.
+    pub bios: Option<PathBuf>,
+}
+
+/// Code generic over [`Core`], run with whichever core [`open`] picks.
+pub trait WithCore {
+    type Output;
+    fn with<C: Core + 'static>(self, core: C) -> Result<Self::Output>;
+}
+
+/// Load `rom` into its console's core, with `battery` as its save, and
+/// run `f` with it. Errors if this build left that console's core out.
+pub fn open<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<F::Output> {
+    match rom.console {
+        Console::Nes => {
+            if opts.bios.is_some() {
+                bail!(
+                    "a BIOS only applies to GBA games, and {} is an NES ROM",
+                    rom.name
+                );
+            }
+            nes(rom, battery, opts, f)
+        }
+        Console::Gba => {
+            if opts.ntsc {
+                bail!(
+                    "the NTSC filter only applies to NES games, and {} is a GBA ROM",
+                    rom.name
+                );
+            }
+            gba(rom, battery, opts, f)
+        }
+    }
+}
+
+#[cfg(feature = "nes")]
+fn nes<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<F::Output> {
+    let core = super::nes::TetanesCore::load(&rom.name, &rom.data, opts.ntsc, battery)?;
+    drop(rom);
+    f.with(core)
+}
+
+#[cfg(feature = "gba")]
+fn gba<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<F::Output> {
+    let name = rom.name;
+    let core = super::gba::GbaCore::load(rom.data, battery, opts.bios.as_deref())
+        .map_err(|e| e.context(format!("loading GBA ROM {name}")))?;
+    f.with(core)
+}
+
+#[cfg(not(feature = "nes"))]
+fn nes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
+    left_out(&rom, "nes")
+}
+
+#[cfg(not(feature = "gba"))]
+fn gba<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
+    left_out(&rom, "gba")
+}
+
+#[cfg(not(all(feature = "nes", feature = "gba")))]
+fn left_out<T>(rom: &Rom, feature: &str) -> Result<T> {
+    bail!(
+        "{} is a{} {} ROM, but this emuneko was built without {} support \
+         (the `{feature}` cargo feature)",
+        rom.name,
+        if rom.console == Console::Nes { "n" } else { "" },
+        rom.console.label(),
+        rom.console.label(),
+    )
+}
+
+/// Whether this build has `console`'s core.
+pub fn supported(console: Console) -> bool {
+    match console {
+        Console::Nes => cfg!(feature = "nes"),
+        Console::Gba => cfg!(feature = "gba"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cores::Frame;
+    use crate::saves::Detached;
+
+    struct Size;
+
+    impl WithCore for Size {
+        type Output = (usize, usize);
+        fn with<C: Core + 'static>(self, mut core: C) -> Result<(usize, usize)> {
+            let f: Frame = core.frame();
+            Ok((f.width(), f.height()))
+        }
+    }
+
+    fn rom(console: Console, data: Vec<u8>) -> Rom {
+        Rom {
+            console,
+            file: None,
+            name: format!("t.{}", console.extension()),
+            data,
+        }
+    }
+
+    #[test]
+    fn options_for_the_wrong_console() {
+        let bios = Options {
+            bios: Some("bios.bin".into()),
+            ..Options::default()
+        };
+        let e = open(
+            rom(Console::Nes, vec![]),
+            Battery::open(Detached).unwrap(),
+            &bios,
+            Size,
+        );
+        assert!(format!("{:#}", e.unwrap_err()).contains("BIOS only applies to GBA"));
+        let ntsc = Options {
+            ntsc: true,
+            ..Options::default()
+        };
+        let e = open(
+            rom(Console::Gba, vec![]),
+            Battery::open(Detached).unwrap(),
+            &ntsc,
+            Size,
+        );
+        assert!(format!("{:#}", e.unwrap_err()).contains("NTSC filter only applies to NES"));
+    }
+
+    #[cfg(feature = "nes")]
+    #[test]
+    fn opens_nes() {
+        // A minimal NROM header plus empty PRG/CHR banks.
+        let mut data = vec![0x4E, 0x45, 0x53, 0x1A, 1, 1];
+        data.resize(16 + 0x4000 + 0x2000, 0);
+        let got = open(
+            rom(Console::Nes, data),
+            Battery::open(Detached).unwrap(),
+            &Options::default(),
+            Size,
+        );
+        assert_eq!(got.unwrap(), (256, 240));
+    }
+
+    #[cfg(not(feature = "gba"))]
+    #[test]
+    fn left_out_console() {
+        let e = open(
+            rom(Console::Gba, vec![]),
+            Battery::open(Detached).unwrap(),
+            &Options::default(),
+            Size,
+        );
+        let e = format!("{:#}", e.err().unwrap());
+        assert!(e.contains("built without GBA support"), "{e}");
+    }
+}

@@ -1,5 +1,5 @@
-//! Finding out what a ROM file is: which console (from the extension, or
-//! `--console`), and its bytes, including from inside a `.zip` (the first
+//! Finding out what a ROM file is: which console (from the extension, the
+//! header, or the caller), and its bytes, including from inside a `.zip` (the first
 //! `.nes`/`.gba` entry). Zip support is a small reader for the common case
 //! (stored or deflated entries, no ZIP64, no encryption) on top of `flate2`.
 
@@ -8,34 +8,44 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
-pub enum Console {
-    Nes,
-    Gba,
+use crate::cores::gba::GbaButton;
+use crate::cores::nes::NesButton;
+use crate::named::{Named, named_enum};
+use crate::pad::PadButton;
+
+named_enum! {
+    /// The consoles emuneko knows. Every one is always here (ROM detection,
+    /// the library, config sections); [`cores::open`](crate::cores::open)
+    /// reports one whose core this build left out.
+    pub enum Console {
+        /// Nintendo Entertainment System (.nes).
+        Nes = "nes",
+        /// Game Boy Advance (.gba).
+        Gba = "gba",
+    }
 }
 
 impl Console {
-    pub const ALL: &[Console] = &[Console::Nes, Console::Gba];
+    /// Short display name: `NES`, `GBA`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Console::Nes => "NES",
+            Console::Gba => "GBA",
+        }
+    }
 
     /// The console's folder in the library (`~/.emuneko/roms/<dir>`).
     pub fn dir_name(self) -> &'static str {
-        match self {
-            Console::Nes => "nes",
-            Console::Gba => "gba",
-        }
+        self.name()
     }
 
     /// The extension a ROM for this console gets in the library.
     pub fn extension(self) -> &'static str {
-        match self {
-            Console::Nes => "nes",
-            Console::Gba => "gba",
-        }
+        self.name()
     }
 
     /// The console a file name's extension belongs to.
-    pub fn from_name(name: &str) -> Option<Console> {
+    pub fn from_file_name(name: &str) -> Option<Console> {
         let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "nes" => Some(Console::Nes),
@@ -43,6 +53,22 @@ impl Console {
             _ => None,
         }
     }
+
+    /// Hand `f` this console's button enum (see [`WithButtons`]).
+    pub fn with_buttons<F: WithButtons>(self, f: F) -> F::Output {
+        match self {
+            Console::Nes => f.with::<NesButton>(self),
+            Console::Gba => f.with::<GbaButton>(self),
+        }
+    }
+}
+
+/// Code generic over a console's button enum, run for one picked at
+/// runtime by [`Console::with_buttons`] (e.g. to list every console's
+/// bindings).
+pub trait WithButtons {
+    type Output;
+    fn with<B: PadButton>(self, console: Console) -> Self::Output;
 }
 
 /// A ROM image ready for a core.
@@ -122,14 +148,14 @@ fn identify(
     let is_zip = Path::new(&name)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-        || (sniff && Console::from_name(&name).is_none() && data.starts_with(b"PK\x03\x04"));
+        || (sniff && Console::from_file_name(&name).is_none() && data.starts_with(b"PK\x03\x04"));
     if is_zip {
         let zip = Zip::parse(&data).with_context(|| format!("reading zip {label}"))?;
         let names: Vec<&str> = zip.entries.iter().map(|e| e.name.as_str()).collect();
         let pick = zip
             .entries
             .iter()
-            .find(|e| match (force, Console::from_name(&e.name)) {
+            .find(|e| match (force, Console::from_file_name(&e.name)) {
                 (Some(f), Some(c)) => f == c,
                 (None, Some(_)) => true,
                 (_, None) => false,
@@ -149,7 +175,9 @@ fn identify(
                 }
             );
         };
-        let console = force.or(Console::from_name(&entry.name)).expect("picked");
+        let console = force
+            .or(Console::from_file_name(&entry.name))
+            .expect("picked");
         let rom = zip
             .extract(entry)
             .with_context(|| format!("extracting {} from {label}", entry.name))?;
@@ -164,7 +192,7 @@ fn identify(
         });
     }
     let found = force
-        .or(Console::from_name(&name))
+        .or(Console::from_file_name(&name))
         .or_else(|| sniff.then(|| Console::sniff(&data)).flatten());
     let Some(console) = found else {
         bail!("can't tell which console {label} is for: expected a .nes, .gba or .zip file{hint}");
@@ -352,11 +380,11 @@ mod tests {
 
     #[test]
     fn console_from_extension() {
-        assert_eq!(Console::from_name("a.nes"), Some(Console::Nes));
-        assert_eq!(Console::from_name("A.GBA"), Some(Console::Gba));
-        assert_eq!(Console::from_name("x.agb"), Some(Console::Gba));
-        assert_eq!(Console::from_name("x.bin"), None);
-        assert_eq!(Console::from_name("gba"), None);
+        assert_eq!(Console::from_file_name("a.nes"), Some(Console::Nes));
+        assert_eq!(Console::from_file_name("A.GBA"), Some(Console::Gba));
+        assert_eq!(Console::from_file_name("x.agb"), Some(Console::Gba));
+        assert_eq!(Console::from_file_name("x.bin"), None);
+        assert_eq!(Console::from_file_name("gba"), None);
     }
 
     #[test]

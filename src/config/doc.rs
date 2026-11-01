@@ -3,7 +3,7 @@
 //!
 //! Nothing here describes a setting itself. Commands, buttons and graphics
 //! values are documented by the `///` comments on their enums (see
-//! [`Named`](crate::named::Named)), sections by [`SECTIONS`](super::SECTIONS), key names by
+//! [`Named`](emuneko_core::named::Named)), sections by [`SECTIONS`](super::SECTIONS), key names by
 //! [`KEY_NAME_HELP`] and the binding rules by [`RULES`].
 
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use anyhow::Result;
 use super::bindings::defaults_minus;
 use super::{Binding, Config, Console, GRAPHICS, RULES, commands, section_doc};
 use crate::input::keys::{KEY_NAME_HELP, PhysKey, named_keys};
-use crate::named::doc_lines;
+use emuneko_core::named::doc_lines;
 
 /// Column where `config show`'s source comments start.
 const MARK_COLUMN: usize = 40;
@@ -339,11 +339,11 @@ fn wrap(out: &mut String, indent: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cores::CONSOLES;
+    use crate::cores::consoles;
 
     #[test]
     fn guide_covers_everything() {
-        let g = guide(CONSOLES);
+        let g = guide(consoles());
         let has_doc = |doc: &str| doc_lines(doc).all(|l| g.contains(l));
         for k in commands() {
             assert!(!k.doc.trim().is_empty(), "commands.{} has no doc", k.name);
@@ -362,7 +362,7 @@ mod tests {
                 assert!(g.contains(&quote(v)) && has_doc(doc), "{v}");
             }
         }
-        for c in CONSOLES {
+        for c in consoles() {
             assert!(!c.doc.trim().is_empty(), "console {} has no doc", c.name);
             assert!(g.contains(&format!("[bind.{}]", c.name)));
             for b in (c.buttons)() {
@@ -384,11 +384,11 @@ mod tests {
 
     #[test]
     fn default_file_is_the_defaults() {
-        let text = default_file(CONSOLES);
+        let text = default_file(consoles());
         let cfg = Config::parse(&text).unwrap();
-        assert!(cfg.problems(CONSOLES).is_empty());
+        assert!(cfg.problems(consoles()).is_empty());
         // Every value is set explicitly.
-        for c in CONSOLES {
+        for c in consoles() {
             let bs = (c.bindings)(&cfg).unwrap();
             assert!(bs.iter().all(|b| b.line.is_some()), "{}", c.name);
             let defaults = (c.bindings)(&Config::default()).unwrap();
@@ -400,7 +400,7 @@ mod tests {
             assert_eq!((s.get)(cfg.graphics()).map(|v| v.0), Some((s.default)()));
         }
         // `show` with no file is the same file, with source marks.
-        let shown = show(&Config::default(), Source::Missing(None), CONSOLES).unwrap();
+        let shown = show(&Config::default(), Source::Missing(None), consoles()).unwrap();
         assert!(
             shown
                 .lines()
@@ -419,7 +419,7 @@ mod tests {
     fn show_marks_sources_and_round_trips() {
         let file = "[graphics]\nrenderer = \"halfblock\"\n\n[commands]\npause = [\"F2\", \"p\"]\n\n[bind.gba]\nl = [\"q\", \"u\"]\n";
         let cfg = Config::parse(file).unwrap();
-        let out = show(&cfg, Source::File(Path::new("/x/config.toml")), CONSOLES).unwrap();
+        let out = show(&cfg, Source::File(Path::new("/x/config.toml")), consoles()).unwrap();
         assert!(out.starts_with("# Effective emuneko config: /x/config.toml merged"));
         let line = |key: &str| {
             out.lines()
@@ -442,8 +442,8 @@ mod tests {
 
         // The output is a valid config with the same GBA bindings and graphics.
         let again = Config::parse(&out).unwrap();
-        assert!(again.problems(CONSOLES).is_empty());
-        use crate::cores::{gba::GbaButton, nes::NesButton};
+        assert!(again.problems(consoles()).is_empty());
+        use emuneko_core::cores::{gba::GbaButton, nes::NesButton};
         assert_eq!(
             again.keymap::<GbaButton>().unwrap(),
             cfg.keymap::<GbaButton>().unwrap()
@@ -461,6 +461,6 @@ mod tests {
     #[test]
     fn show_fails_on_bad_bindings() {
         let cfg = Config::parse("[bind.nes]\na = \"m\"\nb = \"m\"\n").unwrap();
-        assert!(show(&cfg, Source::Missing(None), CONSOLES).is_err());
+        assert!(show(&cfg, Source::Missing(None), consoles()).is_err());
     }
 }

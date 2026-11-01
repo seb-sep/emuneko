@@ -51,10 +51,12 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
+        {
+            // Closed before the rename.
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+        }
         #[cfg(test)]
         if FAIL_BEFORE_RENAME.with(|f| f.replace(false)) {
             return Err(io::Error::other("injected failure before rename"));

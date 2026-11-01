@@ -3,7 +3,8 @@
 //! - [`cores`]: the [`Core`](cores::Core) trait (one frame in: a
 //!   [`PadState`](pad::PadState); one frame out: an RGBA8
 //!   [`Frame`](cores::Frame) and f32 [`Samples`](cores::Samples)), and the
-//!   NES (tetanes) and GBA (mGBA, `gba` feature) cores behind it.
+//!   NES (tetanes, `nes` feature) and GBA (mGBA, `gba` feature) cores
+//!   behind it, and [`open`](cores::open), which picks one for a ROM.
 //! - [`pad`]: per-console button enums and the per-frame button set.
 //! - [`saves`]: battery saves, through a [`SaveStore`](saves::SaveStore)
 //!   the frontend chooses (a file, browser storage, nothing).

@@ -18,15 +18,13 @@
 //! its own frame rate, draws the latest frame onto a canvas and queues its
 //! sound.
 
-// Natively only the pure-Rust parts are built, for their tests.
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-
+#[cfg(target_arch = "wasm32")]
 mod audio;
-mod game;
-mod keys;
+pub mod game;
+pub mod keys;
 #[cfg(target_arch = "wasm32")]
 mod libc_glue;
-mod touch;
+pub mod touch;
 
 #[cfg(target_arch = "wasm32")]
 pub use page::*;
@@ -142,7 +140,7 @@ mod page {
         for node in [&title, &picker, canvas.unchecked_ref(), &status] {
             body.append_child(node)?;
         }
-        let pad = touch::Pad::add(&doc, &body)?;
+        let pad = touch::Pad::add(&doc, &body, &touch::before_load())?;
         touch::no_zoom(&canvas)?;
         body.append_child(&help)?;
 

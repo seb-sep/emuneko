@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::output::Audio;
 use super::resample::Resampler;
-use crate::cores::Samples;
+use emuneko_core::cores::Samples;
 
 /// Default target queue level for audio-driven pacing (~2 NES frames).
 pub const DEFAULT_TARGET_MS: u32 = 33;
@@ -183,7 +183,7 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cores::{AudioFormat, Channels};
+    use emuneko_core::cores::{AudioFormat, Channels};
 
     #[test]
     fn pacing_decisions() {

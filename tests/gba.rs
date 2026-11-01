@@ -247,5 +247,7 @@ fn bad_files_have_clear_errors() {
         !dir.join("fake.sav").exists(),
         "no .sav left behind for a bad ROM"
     );
-    assert!(run(&rom("flashcount_64k.gba"), &["--ntsc"]).contains("--ntsc only applies to NES"));
+    assert!(
+        run(&rom("flashcount_64k.gba"), &["--ntsc"]).contains("NTSC filter only applies to NES")
+    );
 }

@@ -13,9 +13,11 @@ use crate::saves::SaveInfo;
 pub mod frame;
 pub mod gba;
 pub mod nes;
+mod open;
 pub mod samples;
 
 pub use frame::{BYTES_PER_PIXEL, Frame, Rect};
+pub use open::{Options, WithCore, open, supported};
 pub use samples::{AudioFormat, Channels, Samples};
 
 // --------------------------------------------------------------------------
@@ -31,6 +33,15 @@ pub struct VideoSpec {
     pub visible: Rect,
     /// Frames per second.
     pub frame_rate: f64,
+}
+
+impl VideoSpec {
+    /// The part of `frame` normally shown ([`visible`](Self::visible)), or
+    /// the whole frame if the core changed resolution and the rect no
+    /// longer fits.
+    pub fn crop<'a>(&self, frame: Frame<'a>) -> Frame<'a> {
+        frame.crop(self.visible).unwrap_or(frame)
+    }
 }
 
 /// Everything one call to [`Core::step`] produces.
@@ -96,13 +107,4 @@ pub fn status_line<C: Core>(core: &C) -> Option<String> {
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
         (a, b) => a.or(b),
     }
-}
-
-/// The part of `frame` to show: `spec.visible` unless `full`, falling back to
-/// the whole frame if the core changed resolution and the rect no longer fits.
-pub fn visible<'a>(frame: Frame<'a>, spec: &VideoSpec, full: bool) -> Frame<'a> {
-    if full {
-        return frame;
-    }
-    frame.crop(spec.visible).unwrap_or(frame)
 }

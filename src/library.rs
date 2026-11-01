@@ -16,8 +16,9 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::rom::{self, Console, Rom};
-use crate::saves::file::write_atomic;
+use emuneko_core::named::Named;
+use emuneko_core::rom::{self, Console, Rom};
+use emuneko_core::saves::file::write_atomic;
 
 /// Metadata file in each game folder.
 const META: &str = "game.toml";
@@ -300,7 +301,7 @@ fn read_game(console: Console, dir: &Path) -> Result<Option<Game>> {
                 p.is_file()
                     && p.file_name()
                         .and_then(|n| n.to_str())
-                        .and_then(Console::from_name)
+                        .and_then(Console::from_file_name)
                         == Some(console)
             })
             .collect();
