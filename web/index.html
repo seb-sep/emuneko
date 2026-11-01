@@ -2,11 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>emuneko web</title>
 <link rel="icon" href="data:,">
 <style>
   :root { color-scheme: dark; }
+  /* No double-tap zoom anywhere (iOS); the controls and screen also
+     cancel their touch events, see src/touch.rs. */
+  html, body { touch-action: manipulation; }
+  canvas, .pad { touch-action: none; -webkit-user-select: none; user-select: none; }
   body {
     margin: 0; padding: 16px; min-height: 100vh; box-sizing: border-box;
     display: flex; flex-direction: column; align-items: center; gap: 12px;
@@ -30,7 +34,7 @@
   /* Touch controls (src/touch.rs): only on touch screens. */
   .pad { display: none; }
   @media (pointer: coarse) {
-    body { padding: 12px; gap: 10px; touch-action: manipulation; }
+    body { padding: 12px; gap: 10px; }
     h1 { display: none; }
     .help { display: none; }
     .pad { display: grid; }

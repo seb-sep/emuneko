@@ -148,6 +148,7 @@ pub fn start() -> Result<(), JsValue> {
     }));
 
     touch::add(&doc, &body, app.clone())?;
+    touch::no_zoom(&canvas)?;
     body.append_child(&help)?;
 
     // Picking a file: read it, then load it.

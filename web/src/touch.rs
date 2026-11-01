@@ -77,6 +77,17 @@ pub fn add(doc: &Document, parent: &HtmlElement, app: Rc<RefCell<App>>) -> Resul
     }
     // No long-press menu or text selection on the controls.
     listen(&pad, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+    // iOS zooms on a double tap based on touch events, not pointer events,
+    // so cancel those too (pointer events still arrive first).
+    no_zoom(&pad)?;
+    Ok(())
+}
+
+/// Stop double taps on `target` from zooming the page (iOS).
+pub fn no_zoom(target: &web_sys::EventTarget) -> Result<(), JsValue> {
+    for event in ["touchstart", "touchend"] {
+        listen(target, event, |e: web_sys::Event| e.prevent_default())?;
+    }
     Ok(())
 }
 
