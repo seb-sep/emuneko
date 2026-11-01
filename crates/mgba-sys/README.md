@@ -9,15 +9,23 @@ core only, for emuneko.
 - `build.rs` builds it with cmake as a static library with everything
   optional turned off (no frontends, debuggers, GB core, scripting, zlib/png,
   ffmpeg, ...), then generates bindings with bindgen.
+- For `wasm32` targets it builds mGBA's "Generic" (no OS) platform instead,
+  with Homebrew clang for `wasm32-wasip1` against wasi-libc (`LLVM_PREFIX`,
+  `WASI_SYSROOT` override where they are), and links wasi-libc in. `wasm.c`
+  stubs the one function that platform leaves out. The final binary still
+  has to answer wasi-libc's WASI imports; see `web/src/libc_glue.rs`.
 - The bindings are generated with the exact `C_DEFINES` cmake compiled mGBA
   with (read from `build/CMakeFiles/mgba.dir/flags.make`), because some of
   those defines are only on the command line, not in the generated `flags.h`,
-  and they change struct layouts.
+  and they change struct layouts. `wrapper.h` doesn't include `flags.h` at
+  all: mGBA's own sources don't, and on the Generic platform it defines
+  `MINIMAL_CORE`, which drops a field from `struct mCore` that libmgba has.
 - `layout.c` is compiled with the same flags and records `sizeof`/`offsetof`
   for every struct field emuneko touches; `check_layout()` compares them with
   bindgen's layout, and `GbaCore::load` refuses to start on a mismatch.
 
-Requirements: cmake 3.5+, a C compiler, libclang (for bindgen).
+Requirements: cmake 3.5+, a C compiler, libclang (for bindgen); for wasm,
+`brew install llvm wasi-libc`.
 
 ## License
 

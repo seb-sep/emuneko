@@ -79,6 +79,9 @@ fn main() {
     clang_args.extend(flags.other.iter().cloned());
     if let Some(t) = &wasm_tools {
         clang_args.extend(t.target_args());
+        // clang's wasm targets default to hidden visibility, and bindgen
+        // skips hidden functions: without this the bindings have types only.
+        clang_args.push("-fvisibility=default".into());
     }
 
     let bindings = bindgen::Builder::default()

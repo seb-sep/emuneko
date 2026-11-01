@@ -1,7 +1,6 @@
 //! [`GbaCore`]: mGBA behind the [`Core`] trait.
 
 use std::ffi::{CStr, CString, c_char, c_int};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
@@ -116,7 +115,7 @@ fn install_logger() {
 }
 
 fn cpath(p: &Path) -> Result<CString> {
-    CString::new(p.as_os_str().as_bytes())
+    CString::new(p.as_os_str().as_encoded_bytes())
         .with_context(|| format!("path {} contains a NUL byte", p.display()))
 }
 
