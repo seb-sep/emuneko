@@ -2,7 +2,7 @@
 
 mGBA running in the browser, as a Rust single-page app. Pick a `.gba` ROM
 and play with the keyboard, or with the on-screen controls on a phone. No
-audio, saves or remapping yet.
+saves or remapping yet.
 
 ## Build and run
 
@@ -25,8 +25,8 @@ Build time:
 1. `build.rs` runs CMake on the mGBA submodule (`crates/mgba-sys/mgba`) with
    Homebrew clang targeting `wasm32-wasip1`, so mGBA's C gets a real libc
    (wasi-libc) to compile against. It builds `libmgba.a`, GBA core only.
-2. It compiles `shim.c`: four flat C functions over mGBA's core (`emu_load`,
-   `emu_run_frame`, `emu_video`, `emu_unload`), so Rust needs no bindings.
+2. It compiles `shim.c`: a few flat C functions over mGBA's core (`emu_load`,
+   `emu_run_frame`, `emu_video`, `emu_read_audio`, `emu_unload`), so Rust needs no bindings.
 3. Cargo builds the Rust crate for `wasm32-unknown-unknown` and links both C
    libraries plus wasi-libc into one `.wasm`.
 4. `wasm-bindgen` generates the JS glue (`dist/pkg/emuneko_web.js`) that
@@ -37,7 +37,9 @@ Run time:
 1. `index.html` only loads the glue; `start` (in `src/lib.rs`) builds the page.
 2. Picking a file reads it into memory; `emu_load` copies it into mGBA.
 3. A `requestAnimationFrame` loop runs `emu_run_frame(buttons)` at 59.73 fps
-   and copies the 240x160 frame onto a `<canvas>`.
+   and copies the 240x160 frame onto a `<canvas>`. The frame's sound
+   (resampled by mGBA to the browser's rate) goes into a Web Audio buffer
+   scheduled right after the previous one (`src/audio.rs`).
 4. Keyboard events and the touch controls (`src/touch.rs`) set the button
    bits that the next frame reads.
 

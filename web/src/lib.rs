@@ -1,10 +1,11 @@
 //! emuneko web: a proof of concept of mGBA in the browser, as a Rust
 //! single-page app. Pick a .gba ROM and play with the keyboard, or with
-//! on-screen controls on a touch screen. No audio or saves yet.
+//! on-screen controls on a touch screen. No saves yet.
 //!
 //! The flow: `start` builds the page; picking a file reads it into memory
 //! and hands it to mGBA (`shim.c`); a requestAnimationFrame loop runs the
-//! core at the GBA's 59.73 fps and draws each frame onto a canvas.
+//! core at the GBA's 59.73 fps, draws each frame onto a canvas and queues
+//! its sound.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,11 +17,12 @@ use web_sys::{
     ImageData, KeyboardEvent,
 };
 
+mod audio;
 mod libc_glue;
 mod touch;
 
 unsafe extern "C" {
-    fn emu_load(data: *const u8, size: usize) -> i32;
+    fn emu_load(data: *const u8, size: usize, sample_rate: f64) -> i32;
     fn emu_run_frame(keys: u32);
     fn emu_video() -> *const u32;
 }
@@ -83,6 +85,7 @@ struct App {
     /// Time owed to the emulator, in ms.
     owed: f64,
     rgba: Vec<u8>,
+    audio: audio::Audio,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -139,6 +142,7 @@ pub fn start() -> Result<(), JsValue> {
         last: None,
         owed: 0.0,
         rgba: vec![0; (WIDTH * HEIGHT * 4) as usize],
+        audio: audio::Audio::new(),
     }));
 
     touch::add(&doc, &body, app.clone())?;
@@ -159,6 +163,12 @@ pub fn start() -> Result<(), JsValue> {
                 }
             });
         })?;
+    }
+
+    // Browsers only allow sound after a click, tap or key press.
+    for event in ["pointerdown", "keydown"] {
+        let app = app.clone();
+        listen(&window, event, move |_: web_sys::Event| app.borrow().audio.resume())?;
     }
 
     // Keyboard. `code` is the physical key.
@@ -199,8 +209,9 @@ fn load(app: &Shared, rom: &[u8], name: &str) {
         set_status(app, &format!("{name} isn't a GBA ROM{hint}."));
         return;
     }
+    let rate = app.borrow().audio.rate();
     // SAFETY: the shim copies the ROM before returning.
-    let rc = unsafe { emu_load(rom.as_ptr(), rom.len()) };
+    let rc = unsafe { emu_load(rom.as_ptr(), rom.len(), rate) };
     let mut a = app.borrow_mut();
     if rc != 0 {
         a.running = false;
@@ -250,6 +261,7 @@ fn tick(app: &Shared, now: f64) {
     while a.owed >= FRAME_MS && ran < 4 {
         // SAFETY: a game is loaded.
         unsafe { emu_run_frame(a.keys | a.touch) };
+        a.audio.collect();
         a.owed -= FRAME_MS;
         ran += 1;
     }
@@ -258,6 +270,7 @@ fn tick(app: &Shared, now: f64) {
     }
     if ran > 0 {
         draw(&mut a);
+        a.audio.flush();
     }
 }
 

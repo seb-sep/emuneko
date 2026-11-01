@@ -55,8 +55,9 @@ void emu_unload(void) {
 	rom = NULL;
 }
 
-// Copy the ROM in, power on. 0 on success.
-int emu_load(const void* data, size_t size) {
+// Copy the ROM in, power on, with audio resampled to `sample_rate` Hz.
+// 0 on success.
+int emu_load(const void* data, size_t size, double sample_rate) {
 	emu_unload();
 	mLogSetDefaultLogger(&logger);
 
@@ -78,6 +79,8 @@ int emu_load(const void* data, size_t size) {
 	mCoreInitConfig(core, NULL);
 	core->setVideoBuffer(core, video, WIDTH);
 	core->setAudioBufferSize(core, 2048);
+	blip_set_rates(core->getAudioChannel(core, 0), core->frequency(core), sample_rate);
+	blip_set_rates(core->getAudioChannel(core, 1), core->frequency(core), sample_rate);
 
 	// VFileFromMemory doesn't copy; `rom` outlives the core.
 	struct VFile* vf = VFileFromMemory(rom, size);
@@ -95,9 +98,20 @@ int emu_load(const void* data, size_t size) {
 void emu_run_frame(uint32_t keys) {
 	core->setKeys(core, keys);
 	core->runFrame(core);
-	// No audio yet: drop the samples so blip_buf never fills up.
-	blip_clear(core->getAudioChannel(core, 0));
-	blip_clear(core->getAudioChannel(core, 1));
+}
+
+// Move up to `max` stereo frames of audio (interleaved L, R) into `out`;
+// returns how many. Call after every frame: the buffer holds only a few.
+int emu_read_audio(int16_t* out, int max) {
+	struct blip_t* left = core->getAudioChannel(core, 0);
+	struct blip_t* right = core->getAudioChannel(core, 1);
+	int n = blip_samples_avail(left);
+	if (n > max) {
+		n = max;
+	}
+	blip_read_samples(left, out, n, 1);
+	blip_read_samples(right, out + 1, n, 1);
+	return n;
 }
 
 // 240x160 pixels, XBGR8: R, G, B, X bytes in memory.
