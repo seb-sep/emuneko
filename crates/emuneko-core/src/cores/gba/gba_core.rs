@@ -151,6 +151,8 @@ impl GbaCore {
     /// on. `bios`: a real GBA BIOS image instead of
     /// mGBA's built-in HLE BIOS.
     pub fn load(rom: Vec<u8>, battery: Battery, bios: Option<&Path>) -> Result<Self> {
+        #[cfg(target_arch = "wasm32")]
+        m::wasm::init();
         m::check_layout().map_err(anyhow::Error::msg)?;
         install_logger();
         let mut rom = rom.into_boxed_slice();
@@ -168,6 +170,8 @@ impl GbaCore {
         unsafe {
             let core = NonNull::new(m::GBACoreCreate()).context("GBACoreCreate failed")?;
             let c = core.as_ptr();
+            // On failure the (never initialized) core struct leaks.
+            m::check_core(c).map_err(anyhow::Error::msg)?;
             ensure!((*c).init.unwrap()(c), "mGBA core init failed");
             let mut this = GbaCore {
                 core,

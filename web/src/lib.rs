@@ -11,7 +11,6 @@
 //!   keys.
 //! - [`touch`]: on-screen controls, laid out per console.
 //! - [`audio`]: Web Audio playback of the cores' samples.
-//! - `libc_glue`: what mGBA's C needs to run in a browser.
 //!
 //! The flow: `start` builds the page; picking a file reads it into memory
 //! and [`game::open`]s it; a requestAnimationFrame loop steps the game at
@@ -22,8 +21,6 @@
 mod audio;
 pub mod game;
 pub mod keys;
-#[cfg(target_arch = "wasm32")]
-mod libc_glue;
 pub mod touch;
 
 #[cfg(target_arch = "wasm32")]
@@ -44,7 +41,7 @@ mod page {
     };
 
     use crate::game::{self, Game};
-    use crate::{audio, libc_glue, touch};
+    use crate::{audio, touch};
 
     struct App {
         game: Option<Box<dyn Game>>,
@@ -102,7 +99,6 @@ mod page {
 
     #[wasm_bindgen(start)]
     pub fn start() -> Result<(), JsValue> {
-        libc_glue::init();
         console_error_panic_hook::set_once();
         let window = web_sys::window().unwrap();
         let doc = window.document().unwrap();

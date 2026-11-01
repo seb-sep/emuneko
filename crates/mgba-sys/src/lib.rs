@@ -5,6 +5,11 @@
 //!
 //! Call [`check_layout`] once before using any struct: it compares bindgen's
 //! layout against the C compiler's, under the flags libmgba was built with.
+//! Then [`check_core`] on each core from `GBACoreCreate`, before calling
+//! through it.
+//!
+//! On wasm32, [`wasm`] supplies what the C side needs in a browser; call
+//! [`wasm::init`] before anything else.
 
 #![allow(
     non_upper_case_globals,
@@ -16,6 +21,9 @@
 )]
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 extern "C" {
     static emuneko_mgba_layout: [usize; LAYOUT_LEN];
@@ -111,10 +119,79 @@ pub fn check_layout() -> Result<(), String> {
     }
 }
 
+/// The `mCore` callbacks emuneko calls. Keep in sync with its GBA core.
+macro_rules! callbacks {
+    ($($f:ident),* $(,)?) => {
+        fn missing_callbacks(core: &mCore) -> Vec<&'static str> {
+            let mut v = Vec::new();
+            $(if core.$f.is_none() { v.push(stringify!($f)); })*
+            v
+        }
+    };
+}
+
+callbacks!(
+    init,
+    deinit,
+    setVideoBuffer,
+    setAudioBufferSize,
+    getAudioChannel,
+    reset,
+    runFrame,
+    setKeys,
+    loadROM,
+    loadSave,
+    loadBIOS,
+    busRead32,
+);
+
+/// Check that a core from `GBACoreCreate` fills in every callback emuneko
+/// calls. [`check_layout`] can't catch everything: it compares bindgen
+/// against the C compiler under the same headers, so a header that
+/// disagrees with libmgba's own build config (e.g. `flags.h` vs the cmake
+/// options) passes it, and shows up as callbacks in the wrong slots,
+/// usually null ones. This turns that into an error rather than a crash.
+///
+/// # Safety
+/// `core` must point to an `mCore`, as `GBACoreCreate` returns it.
+pub unsafe fn check_core(core: *const mCore) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let missing = missing_callbacks(unsafe { &*core });
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "mGBA's core is missing callbacks: {} (bindings and libmgba \
+             disagree on mCore's layout?)",
+            missing.join(", ")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn layout_matches_c() {
         super::check_layout().unwrap();
+    }
+
+    #[test]
+    fn core_has_callbacks() {
+        // SAFETY: plain create/check/free; never initialized.
+        unsafe {
+            let core = super::GBACoreCreate();
+            assert!(!core.is_null());
+            super::check_core(core).unwrap();
+            let mut blank: super::mCore = std::mem::zeroed();
+            blank.init = (*core).init;
+            let e = super::check_core(&blank).unwrap_err();
+            assert!(e.contains(": deinit, setVideoBuffer"), "{e}");
+            libc_free(core.cast());
+        }
+    }
+
+    unsafe extern "C" {
+        #[link_name = "free"]
+        fn libc_free(p: *mut std::ffi::c_void);
     }
 }

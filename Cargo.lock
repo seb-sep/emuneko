@@ -672,6 +672,8 @@ dependencies = [
  "bindgen",
  "cc",
  "cmake",
+ "js-sys",
+ "web-sys",
 ]
 
 [[package]]
