@@ -1,0 +1,22 @@
+//! emuneko's emulators, with nothing about how they're shown or played.
+//!
+//! - [`cores`]: the [`Core`](cores::Core) trait (one frame in: a
+//!   [`PadState`](pad::PadState); one frame out: an RGBA8
+//!   [`Frame`](cores::Frame) and f32 [`Samples`](cores::Samples)), and the
+//!   NES (tetanes) and GBA (mGBA, `gba` feature) cores behind it.
+//! - [`pad`]: per-console button enums and the per-frame button set.
+//! - [`saves`]: battery saves, through a [`SaveStore`](saves::SaveStore)
+//!   the frontend chooses (a file, browser storage, nothing).
+//! - [`rom`]: which console a ROM (or a zip holding one) is for.
+//! - [`named`]: enums whose names and docs double as config/CLI values.
+//!
+//! The terminal frontend (the `emuneko` binary) and the browser frontend
+//! (`web/`) are both built on this crate. It builds for
+//! `wasm32-unknown-unknown` too; see `web/README.md` for what GBA needs
+//! there.
+
+pub mod cores;
+pub mod named;
+pub mod pad;
+pub mod rom;
+pub mod saves;

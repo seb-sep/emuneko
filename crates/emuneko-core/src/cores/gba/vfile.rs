@@ -30,6 +30,8 @@ use std::rc::Rc;
 
 use mgba_sys as m;
 
+use super::clib;
+
 use crate::saves::Battery;
 
 /// Capacity floor: 128 KiB flash plus room for mGBA's 16-byte RTC trailer
@@ -217,9 +219,9 @@ unsafe extern "C" fn vf_seek(vf: *mut m::VFile, offset: m::off_t, whence: c_int)
     unsafe {
         with(vf, -1, |sf| {
             let base = match whence {
-                libc::SEEK_SET => 0,
-                libc::SEEK_CUR => sf.pos as i64,
-                libc::SEEK_END => sf.len as i64,
+                clib::SEEK_SET => 0,
+                clib::SEEK_CUR => sf.pos as i64,
+                clib::SEEK_END => sf.len as i64,
                 _ => return -1,
             };
             match base.checked_add(offset) {
@@ -408,12 +410,12 @@ mod tests {
         vf.truncate(2);
         assert_eq!(vf.size(), 2);
         vf.truncate(4);
-        vf.seek(0, libc::SEEK_SET);
+        vf.seek(0, clib::SEEK_SET);
         assert_eq!(vf.read(8), [7, 7, 0xFF, 0xFF]);
         // Growth beyond the initial capacity (unmapped) works too.
         vf.truncate(1 << 20);
         assert_eq!(vf.size(), 1 << 20);
-        vf.seek(-1, libc::SEEK_END);
+        vf.seek(-1, clib::SEEK_END);
         assert_eq!(vf.read(4), [0xFF]);
         assert!(vf.close());
     }
@@ -427,7 +429,7 @@ mod tests {
         assert!(!p.is_null());
         unsafe { *p.add(5) = 0x42 };
         // The RTC trailer, written while mapped: within capacity, no move.
-        vf.seek(0x1_0000, libc::SEEK_SET);
+        vf.seek(0x1_0000, clib::SEEK_SET);
         assert_eq!(vf.write(&[9; 16]), 16);
         assert_eq!(vf.size(), 0x1_0010);
         vf.unmap(p, 0x1_0000);
@@ -449,7 +451,7 @@ mod tests {
         let d = tmpdir("mapgrow");
         let (vf, status) = Vf::new(&d.join("a.sav"), None);
         let p = vf.map(0x8000);
-        vf.seek(vf.cap() as i64, libc::SEEK_SET);
+        vf.seek(vf.cap() as i64, clib::SEEK_SET);
         assert_eq!(vf.write(&[1]), -1);
         assert!(status.error().is_some());
         vf.unmap(p, 0x8000);
@@ -460,13 +462,13 @@ mod tests {
     fn seek_and_write_past_end_extend() {
         let d = tmpdir("seek");
         let (vf, _) = Vf::new(&d.join("a.sav"), Some(vec![1, 2]));
-        assert_eq!(vf.seek(0, libc::SEEK_END), 2);
-        assert_eq!(vf.seek(2, libc::SEEK_CUR), 4);
-        assert_eq!(vf.seek(-10, libc::SEEK_CUR), -1);
+        assert_eq!(vf.seek(0, clib::SEEK_END), 2);
+        assert_eq!(vf.seek(2, clib::SEEK_CUR), 4);
+        assert_eq!(vf.seek(-10, clib::SEEK_CUR), -1);
         assert_eq!(vf.write(&[5, 6]), 2);
         assert_eq!(vf.size(), 6);
-        assert_eq!(vf.seek(0, libc::SEEK_CUR), 6);
-        vf.seek(0, libc::SEEK_SET);
+        assert_eq!(vf.seek(0, clib::SEEK_CUR), 6);
+        vf.seek(0, clib::SEEK_SET);
         assert_eq!(vf.read(10), [1, 2, 0xFF, 0xFF, 5, 6]);
         assert_eq!(vf.read(10), []);
         assert!(vf.close());
@@ -529,7 +531,7 @@ mod tests {
         let (vf, _) = Vf::new(&path, Some(vec![0; 0x8000]));
         let p = vf.map(0x8000);
         vf.unmap(p, 0x8000);
-        vf.seek(0x8000, libc::SEEK_SET);
+        vf.seek(0x8000, clib::SEEK_SET);
         vf.write(&[3; 16]);
         let disk = fs::read(&path).unwrap();
         assert_eq!(disk.len(), 0x8010);

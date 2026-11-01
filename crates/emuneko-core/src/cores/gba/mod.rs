@@ -17,11 +17,30 @@
 //! `tests_roms` drives the homebrew ROMs in `tests/roms/saves` through
 //! every save type, growth path, crash, write failure and save state.
 
-use crate::input::PadButton;
 use crate::named::named_enum;
+use crate::pad::PadButton;
 
 #[cfg(feature = "gba")]
 pub use gba_core::GbaCore;
+
+/// The C library constants mGBA's VFile calls use: the host libc's, or on
+/// wasm wasi-libc's (the libc crate has none for wasm32-unknown-unknown).
+#[cfg(feature = "gba")]
+mod clib {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use libc::{O_RDONLY, SEEK_CUR, SEEK_END, SEEK_SET};
+
+    #[cfg(target_arch = "wasm32")]
+    mod wasi {
+        // wasi-libc's <fcntl.h>/<stdio.h> (WASI's whence values).
+        pub const SEEK_SET: i32 = 0;
+        pub const SEEK_CUR: i32 = 1;
+        pub const SEEK_END: i32 = 2;
+        pub const O_RDONLY: i32 = 0x0400_0000;
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub use wasi::*;
+}
 
 named_enum! {
     /// Game Boy Advance buttons.

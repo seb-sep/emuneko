@@ -18,7 +18,7 @@ assembly-only style with no report block; don't copy it for new tests.
 2. Add a `rom NAME SRC TITLE CODE [defines]` line to that suite's `build.sh`. Use an unused
    game code like `Z??E` (the save ROMs use `ZS?E`, flashcount uses `ZFC?`) and run `./build.sh`.
 3. Mirror any `struct report` change field for field in `Report` in
-   `src/cores/gba/tests_roms.rs`. Add the ROM to `Rom`, `ALL` and `file()`, then write its
+   `crates/emuneko-core/src/cores/gba/tests_roms.rs`. Add the ROM to `Rom`, `ALL` and `file()`, then write its
    expected save image (`header`, `pattern`, `flash_image`).
 4. Test with `run(&mut core)` (it panics on failure or timeout), then `frames(&mut core, SETTLE)`,
    then `assert_file` against the expected image. Give each test its own `tmpdir`.

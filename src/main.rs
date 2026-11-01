@@ -6,9 +6,9 @@ mod graphics;
 mod input;
 mod library;
 mod named;
-mod rom;
-mod saves;
 mod term;
+
+use emuneko_core::{rom, saves};
 
 use std::{
     io::{self, Write},

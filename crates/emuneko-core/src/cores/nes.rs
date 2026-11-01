@@ -13,8 +13,8 @@ use tetanes_core::{
 };
 
 use super::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
-use crate::input::{PadButton, PadState};
 use crate::named::{Named, named_enum};
+use crate::pad::{PadButton, PadState};
 use crate::saves::{Battery, SaveInfo, Settle};
 
 named_enum! {

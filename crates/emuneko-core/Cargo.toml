@@ -1,0 +1,25 @@
+[package]
+name = "emuneko-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "emuneko's emulator cores behind one Core trait, with battery saves and ROM loading; no terminal, audio device or browser code"
+
+[dependencies]
+anyhow = "1.0.104"
+flate2 = "1.1.10"
+serde = { version = "1.0.229", features = ["derive"] }
+tetanes-core = "0.17"
+mgba-sys = { path = "../mgba-sys", optional = true }
+clap = { version = "4.6.7", features = ["derive"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libc = "0.2.191"
+
+[features]
+default = []
+# Game Boy Advance via mGBA, built from source (see crates/mgba-sys). The
+# button enum is always there, so frontends can name GBA buttons without it.
+gba = ["dep:mgba-sys"]
+# `Console` as a clap value (`--console nes|gba`).
+clap = ["dep:clap"]

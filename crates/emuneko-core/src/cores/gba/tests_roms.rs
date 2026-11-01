@@ -13,7 +13,7 @@ use std::process::Command;
 use super::GbaCore;
 use super::vfile::LIVE;
 use crate::cores::{Core, status_line};
-use crate::input::PadState;
+use crate::pad::PadState;
 use crate::saves::file::FAIL_BEFORE_RENAME;
 use crate::saves::{Battery, FileStore};
 
@@ -116,7 +116,7 @@ impl Rom {
 
     fn bytes(self) -> Vec<u8> {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/roms/saves")
+            .join("../../tests/roms/saves")
             .join(self.file())
             .with_extension("gba");
         fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))

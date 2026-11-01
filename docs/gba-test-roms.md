@@ -1,6 +1,6 @@
 # Writing GBA test ROMs
 
-emuneko tests its GBA core (mGBA, through `src/cores/gba/`) with tiny homebrew
+emuneko tests its GBA core (mGBA, through `crates/emuneko-core/src/cores/gba/`) with tiny homebrew
 ROMs that we write ourselves. A ROM runs a scripted check, writes a result
 block into RAM, and the Rust test reads that block over the bus. No pixels are
 compared and no human has to look at anything, though each ROM also paints a
@@ -8,7 +8,7 @@ pass/fail screen for when you run it by hand.
 
 The existing suite lives in [`tests/roms/saves/`](../tests/roms/saves/README.md)
 (SRAM, Flash 64K/128K, EEPROM 512B/8K) and is driven by
-`src/cores/gba/tests_roms.rs`. Copy it when adding a new ROM. The older
+`crates/emuneko-core/src/cores/gba/tests_roms.rs`. Copy it when adding a new ROM. The older
 [`tests/roms/flashcount/`](../tests/roms/flashcount/README.md) is pure ARM
 assembly (one `.s`, variants via `-Wa,--defsym,BANKS=n`) and has no report
 block: `tests/gba.rs` checks it through PNG dumps and the `.sav` contents.

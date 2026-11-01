@@ -12,8 +12,7 @@ hound = "3.5.1"
 rtrb = "0.4.1"
 flate2 = "1.1.10"
 libc = "0.2.191"
-tetanes-core = "0.17"
-mgba-sys = { path = "crates/mgba-sys", optional = true }
+emuneko-core = { path = "crates/emuneko-core", features = ["clap"] }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.8"
 
@@ -21,7 +20,7 @@ toml = "1.1.8"
 default = ["gba"]
 # Game Boy Advance support via mGBA, built from source (needs cmake, a C
 # compiler and libclang; see README). Without it the binary is NES-only.
-gba = ["dep:mgba-sys"]
+gba = ["emuneko-core/gba"]
 
 [workspace]
-members = ["crates/mgba-sys"]
+members = ["crates/emuneko-core", "crates/mgba-sys"]

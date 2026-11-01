@@ -10,12 +10,14 @@ use std::sync::Once;
 use anyhow::{Context, Result, bail, ensure};
 use mgba_sys as m;
 
+use super::clib;
+
 use super::GbaButton;
 use super::save_type::{SaveType, Source, decide};
 use super::vfile::SaveFile;
 use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
-use crate::input::PadState;
 use crate::named::Named;
+use crate::pad::PadState;
 use crate::saves::{Battery, SaveInfo};
 
 #[cfg(target_endian = "big")]
@@ -204,7 +206,7 @@ impl GbaCore {
             );
 
             if let (Some(bios), Some(bios_c)) = (bios, &bios_c) {
-                let bvf = m::VFileOpen(bios_c.as_ptr(), libc::O_RDONLY);
+                let bvf = m::VFileOpen(bios_c.as_ptr(), clib::O_RDONLY);
                 ensure!(!bvf.is_null(), "can't open BIOS {}", bios.display());
                 if !m::GBAIsBIOS(bvf) {
                     (*bvf).close.unwrap()(bvf);
@@ -360,7 +362,7 @@ impl GbaCore {
             assert!(m::mCoreSaveStateNamed(c, vf, flags as c_int), "save state");
             let n = (*vf).size.unwrap()(vf) as usize;
             let mut out = vec![0u8; n];
-            (*vf).seek.unwrap()(vf, 0, libc::SEEK_SET);
+            (*vf).seek.unwrap()(vf, 0, clib::SEEK_SET);
             assert_eq!(
                 (*vf).read.unwrap()(vf, out.as_mut_ptr().cast(), n),
                 n as isize

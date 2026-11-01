@@ -38,42 +38,55 @@ the sys crate's layout check.
 
 ## Layout
 
-Each layer has its own folder. `graphics/` and `audio/` see only the data types
-in `cores/` (`Frame`, `Samples`) and never each other. `input/` knows no
-consoles: it defines the `PadButton` trait and `PadState`, and each core
-brings its own button enum. The list of known consoles lives in
-`cores/mod.rs` (`CONSOLES`). `saves/` knows no consoles or emulators either: cores get a
-`Battery` and hand it their save memory. `config/` sits on top of `input/` and
-`graphics/`: it deserializes straight into their types (`Command`, each
-`PadButton` enum, `RendererMode`, `TransmitMode`), and neither of them knows
-about it. It knows no consoles either; callers hand it `cores::CONSOLES`.
+Two crates and two frontends. `crates/emuneko-core` is the emulation side
+with no I/O of its own: the `Core` trait, the NES and GBA cores behind it,
+each console's button enum, battery saves through a `SaveStore`, and ROM
+detection. The terminal app (`src/`) and the browser app (`web/`) are
+frontends on top of it; neither knows which emulator is running.
+
+In the terminal app each layer has its own folder. `graphics/` and `audio/`
+see only the core's data types (`Frame`, `Samples`) and never each other.
+`input/` knows no consoles: it turns key events into the core's `PadState`,
+and each core brings its own button enum. The list of known consoles lives
+in `cores/mod.rs` (`CONSOLES`). Saves know no consoles or emulators either:
+cores get a `Battery` and hand it their save memory. `config/` sits on top
+of `input/` and `graphics/`: it deserializes straight into their types
+(`Command`, each `PadButton` enum, `RendererMode`, `TransmitMode`), and
+neither of them knows about it. It knows no consoles either; callers hand it
+`cores::CONSOLES`.
 
 ```
-src/
-├── main.rs            CLI, console dispatch, run loop and --dump, generic over any Core
-├── cli.rs             `emuneko config validate|show|guide|init|edit`
-├── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
-├── rom.rs             console detection (extension / --console), .zip reader, .sav path
-├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list
-├── saves/
-│   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
-│   └── file.rs        FileStore: the .sav file, atomic writes
-├── term.rs            raw mode, alternate screen, window size, startup probe
-├── config/
-│   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
-│   ├── bindings.rs    [commands] + [bind.<console>] → Keymap, generic over PadButton
-│   └── doc.rs         `config guide`, `config show` and the default file, generated from the docs
+crates/emuneko-core/src/   (no terminal, audio device or browser code)
+├── lib.rs
 ├── cores/
-│   ├── mod.rs         Core trait, VideoSpec, FrameOutput, console registry
+│   ├── mod.rs         Core trait, VideoSpec, FrameOutput, status_line, visible
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
 │   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
 │   ├── nes.rs         TetanesCore and NesButton
 │   └── gba/
 │       ├── mod.rs        GbaButton
-│       ├── gba_core.rs   GbaCore (mGBA behind the Core trait)
+│       ├── gba_core.rs   GbaCore (mGBA behind the Core trait), `gba` feature
 │       ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
 │       ├── vfile.rs      SaveFile: our VFile for mGBA, persisting to the Battery
 │       └── tests_roms.rs save tests driven by tests/roms/saves
+├── pad.rs             PadButton trait, PadState
+├── saves/
+│   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
+│   └── file.rs        FileStore: the .sav file, atomic writes
+├── rom.rs             console detection (extension / header), .zip reader, .sav path
+└── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
+crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm; `mgba/` is the submodule
+src/                   the terminal app
+├── main.rs            CLI, console dispatch, run loop and --dump, generic over any Core
+├── cli.rs             `emuneko config validate|show|guide|init|edit`
+├── named.rs           clap parser for Named enums
+├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list
+├── term.rs            raw mode, alternate screen, window size, startup probe
+├── config/
+│   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
+│   ├── bindings.rs    [commands] + [bind.<console>] → Keymap, generic over PadButton
+│   └── doc.rs         `config guide`, `config show` and the default file, generated from the docs
+├── cores/mod.rs       the console registry (CONSOLES) and each console's key map
 ├── graphics/
 │   ├── mod.rs         Renderer trait, Rendered, Stats, RendererMode, TransmitMode
 │   ├── halfblock.rs   ▀ truecolor renderer
@@ -85,10 +98,10 @@ src/
 │   ├── resample.rs    core rate → device rate converter (any rate, mono/stereo)
 │   └── wav.rs         --dump-wav writer
 └── input/
-    ├── mod.rs         Command, Keymap, PadState, per-frame sampling
+    ├── mod.rs         Command, Keymap, per-frame sampling into PadState
     ├── keys.rs        PhysKey, Mods, KeyEvent, KeyboardProtocol trait
     └── kitty.rs       kitty keyboard protocol decoder
-crates/mgba-sys/       mGBA built with cmake (static) + bindgen; `mgba/` is the submodule
+web/                   the browser app (see web/README.md)
 tests/gba.rs           headless GBA tests (PNG dumps, .sav round trip, WAV, errors)
 tests/roms/flashcount/ tiny public-domain GBA test ROMs and their source
 tests/roms/saves/      public-domain save test ROMs (SRAM, flash, EEPROM) in C
@@ -96,11 +109,13 @@ tests/roms/saves/      public-domain save test ROMs (SRAM, flash, EEPROM) in C
 
 ## Cores
 
-The frontend talks to the emulator only through the `Core` trait in
-`src/cores/mod.rs`; `src/cores/nes.rs` (`TetanesCore`) is the only code that knows about
-tetanes, and `src/cores/gba/` (`GbaCore`) the only code outside
-`crates/mgba-sys` that knows about mGBA. `main.rs` picks the core from the ROM
-(`src/rom.rs`) and runs the same generic `run`/`dump` for either. Each frame, `Core::step` takes a `PadState` of the core's button enum
+Both frontends talk to the emulator only through the `Core` trait in
+`crates/emuneko-core/src/cores/mod.rs`. `cores/nes.rs` there (`TetanesCore`)
+is the only code that knows about tetanes, and `cores/gba/` (`GbaCore`) the
+only code outside `crates/mgba-sys` that knows about mGBA. The terminal
+app's `main.rs` picks the core from the ROM (`emuneko_core::rom`) and runs
+the same generic `run`/`dump` for either; the browser app does the same with
+its own loop. Each frame, `Core::step` takes a `PadState` of the core's button enum
 and returns a `FrameOutput`:
 
 - `Frame`: a borrowed, strided RGBA8 image (`data: &[u8]`, `width`, `height`,
@@ -248,8 +263,8 @@ the defaults you didn't touch. Otherwise a key bound twice is an error naming
 both lines. Ctrl-C always quits.
 
 How it's built: each console has a fixed button enum implementing `PadButton`
-(`NesButton` in `src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and
-`GbaButton` in `src/cores/gba/mod.rs`, `"gba"`, with `l` and `r` besides the NES
+(`NesButton` in `crates/emuneko-core/src/cores/nes.rs`, whose `CONSOLE` is `"nes"`, and
+`GbaButton` in `crates/emuneko-core/src/cores/gba/mod.rs`, `"gba"`, with `l` and `r` besides the NES
 buttons), and its `[bind.<console>]` section deserializes straight into it, as
 `[commands]` does into `Command` and `[graphics]` into `RendererMode` and
 `TransmitMode`. An unknown button, command, key or value is a serde error with
@@ -262,7 +277,7 @@ one `Console::of::<B>()` line in `cores::CONSOLES`; nothing under
 `src/input/` or `src/config/` changes, and the guide, `show` and the default
 file pick it up.
 
-All of these enums are declared with `named_enum!` (`src/named.rs`), which
+All of these enums are declared with `named_enum!` (`crates/emuneko-core/src/named.rs`), which
 derives the serde names from `Variant = "name"` pairs and implements `Named`:
 `ALL`, `name()`, and `DOC`/`doc()`, the enum's and each variant's `///` doc
 comments. `config guide`, the default config's comments and the
@@ -374,7 +389,7 @@ chosen).
 
 Battery saves are the cartridge memory a game writes to keep progress (GBA
 SRAM, Flash and EEPROM; NES battery-backed PRG-RAM), as opposed to emulator
-snapshots. They work the same way for every core, through `src/saves/`:
+snapshots. They work the same way for every core, through `crates/emuneko-core/src/saves/`:
 
 - **Where:** with `play`, in the game's library folder next to its ROM
   (`<game>.sav`); detached, nowhere (the `Detached` store), unless
@@ -410,7 +425,7 @@ scratch space, which then costs at most one small write per quiet spell).
 
 ### GBA
 
-emuneko gives mGBA its own save `VFile` (`src/cores/gba/vfile.rs`): an
+emuneko gives mGBA its own save `VFile` (`crates/emuneko-core/src/cores/gba/vfile.rs`): an
 in-memory buffer, filled from the stored save, that mGBA maps and the game
 writes through. mGBA calls its `sync` about 15 frames after the game's last
 write; that, the RTC block mGBA appends after it, and closing the core hand
@@ -438,7 +453,7 @@ ones; coding agents get the same as the repo skill
 `.agents/skills/emuneko-gba-test-roms`, symlinked into `.claude/skills/`);
 `cargo test` runs them headless through the core, covering new saves,
 reloads, growth, a crash right after a save, write failures, save states and
-the RTC block. The NES battery tests in `src/cores/nes.rs` build a tiny
+the RTC block. The NES battery tests in `crates/emuneko-core/src/cores/nes.rs` build a tiny
 counter ROM in the test itself.
 
 ## Audio
