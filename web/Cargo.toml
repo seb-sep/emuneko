@@ -1,0 +1,50 @@
+[package]
+name = "emuneko-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Proof of concept: mGBA in the browser, as a Rust single-page app"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pinned to the wasm-bindgen CLI that build.sh runs (they must match).
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+    "Blob",
+    "CanvasRenderingContext2d",
+    "CssStyleDeclaration",
+    "Document",
+    "DomTokenList",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "ImageData",
+    "KeyboardEvent",
+    "Node",
+    "PointerEvent",
+    "Window",
+    "console",
+]
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+
+# Its own workspace: it only builds for wasm32-unknown-unknown, so it stays
+# out of the terminal emulator's `cargo build`/`cargo test --workspace`.
+[workspace]

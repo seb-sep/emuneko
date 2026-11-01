@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>emuneko web</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 16px; min-height: 100vh; box-sizing: border-box;
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    background: #16161a; color: #ddd; font: 15px/1.4 system-ui, sans-serif;
+  }
+  h1 { margin: 0; font-size: 20px; }
+  .button {
+    padding: 8px 16px; border-radius: 6px; cursor: pointer;
+    background: #3a3a48; color: #fff; user-select: none;
+  }
+  .button:hover { background: #4a4a5c; }
+  .button input { display: none; }
+  canvas {
+    /* 240x160, scaled up with square pixels. */
+    width: min(calc(100vw - 32px), 720px); aspect-ratio: 3 / 2;
+    image-rendering: pixelated; background: #000;
+  }
+  #status { margin: 0; }
+  .help { margin: 0; color: #999; font-size: 13px; text-align: center; }
+</style>
+</head>
+<body>
+<!-- The page is built by the Rust code (src/lib.rs). -->
+<script type="module">
+  import init from './pkg/emuneko_web.js';
+  init();
+</script>
+</body>
+</html>
