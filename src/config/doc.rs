@@ -150,7 +150,7 @@ fn body(cfg: &Config, consoles: &[Console], marks: bool) -> Result<String> {
             (None, Some(d)) => entry(&mut out, k.key, &quote(d), mark("default".into())),
             // No default: an example, commented out, so the file stays valid.
             (None, None) => {
-                let unset = marks.then(|| "unset, so sync is off".to_owned());
+                let unset = marks.then(|| k.unset.to_owned());
                 entry(&mut out, &format!("# {}", k.key), &quote(k.example), unset);
             }
         }

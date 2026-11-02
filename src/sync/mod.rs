@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use rusty_s3::Credentials;
-use serde::Deserialize;
 
 use emuneko_core::saves::file::write_atomic;
 use emuneko_core::sync::{self, Action, Base, Outcome, Plan, Prefer, Remote, Step};
@@ -20,13 +18,9 @@ use crate::cores::consoles;
 use crate::library;
 
 pub mod dir;
+pub mod keys;
 mod listing;
 pub mod s3;
-
-/// Environment variables for the access key, which win over
-/// `credentials.toml`.
-pub const KEY_ID_VAR: &str = "EMUNEKO_SYNC_ACCESS_KEY_ID";
-pub const SECRET_VAR: &str = "EMUNEKO_SYNC_SECRET_ACCESS_KEY";
 
 pub const HELP: &str = "\
 Compares every file under ~/.emuneko/roms/<console>/<game>/ (ROMs, saves,
@@ -37,13 +31,23 @@ back. If a file changed on both sides, nothing is copied until you rerun
 with --prefer local or --prefer remote. ~/.emuneko/sync.json remembers the
 last sync.
 
-The access key (for R2: an API token's Access Key ID and Secret Access Key)
-comes from EMUNEKO_SYNC_ACCESS_KEY_ID and EMUNEKO_SYNC_SECRET_ACCESS_KEY, or
-else ~/.emuneko/credentials.toml (keep it private: chmod 600):
+The access key comes from EMUNEKO_SYNC_ACCESS_KEY_ID and
+EMUNEKO_SYNC_SECRET_ACCESS_KEY if they're set, and otherwise from where
+sync.credentials says:
 
-  [sync]
-  access_key_id = \"...\"
-  secret_access_key = \"...\"";
+  file (the default)  ~/.emuneko/credentials.toml (keep it private: chmod 600):
+                        [sync]
+                        access_key_id = \"...\"
+                        secret_access_key = \"...\"
+  command             what sync.credentials_command prints, as for the AWS
+                      CLI's credential_process; e.g.
+                        aws configure export-credentials --profile r2 --format process
+  wrangler            R2 only, with no key stored: after `wrangler login`,
+                      Cloudflare trades your login for an hour's key to the
+                      bucket, cut from the R2 API token whose Access Key ID
+                      is sync.r2_token_id (its secret isn't needed).
+
+`emuneko config guide` has the details.";
 
 /// Which side wins conflicts.
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
@@ -97,65 +101,13 @@ fn settings(cfg: &Config, path: Option<&Path>) -> Result<Settings> {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CredentialsFile {
-    sync: KeyPair,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KeyPair {
-    access_key_id: String,
-    secret_access_key: String,
-}
-
-/// The access key: from the environment, else `credentials.toml` in
-/// `home`.
-fn credentials(home: &Path) -> Result<Credentials> {
-    let var = |n| std::env::var(n).ok().filter(|v: &String| !v.is_empty());
-    match (var(KEY_ID_VAR), var(SECRET_VAR)) {
-        (Some(id), Some(secret)) => return Ok(Credentials::new(id, secret)),
-        (None, None) => {}
-        _ => bail!("set both {KEY_ID_VAR} and {SECRET_VAR}, or neither"),
-    }
-    let path = home.join("credentials.toml");
-    let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => bail!(
-            "no access key for sync: set {KEY_ID_VAR} and {SECRET_VAR}, or write {} \
-             (see `emuneko sync --help`)",
-            path.display()
-        ),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(m) = fs::metadata(&path)
-            && m.permissions().mode() & 0o077 != 0
-        {
-            eprintln!(
-                "warning: other users can read {}; `chmod 600` it",
-                path.display()
-            );
-        }
-    }
-    let f: CredentialsFile =
-        toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
-    Ok(Credentials::new(
-        f.sync.access_key_id,
-        f.sync.secret_access_key,
-    ))
-}
-
 pub fn run(cmd: SyncCmd) -> Result<ExitCode> {
     let (cfg, cfg_path) = Config::load(cmd.config.as_deref())?;
     cfg.check(consoles())?;
     let s = settings(&cfg, cfg_path.as_deref())?;
     let home = config::home_dir().context("$HOME isn't set, so there's no ~/.emuneko")?;
-    let creds = credentials(&home)?;
-    let mut remote = s3::S3::new(&s.endpoint, &s.bucket, &s.prefix, &s.region, creds)?;
+    let keys = keys::source(&cfg, &home, &s.bucket, &s3::root(&s.prefix))?;
+    let mut remote = s3::S3::new(&s.endpoint, &s.bucket, &s.prefix, &s.region, keys)?;
     let lib = library::Library::open()?;
     let files = dir::Dir::new(lib.root());
     sync_with(&files, &mut remote, &home.join("sync.json"), &cmd)
@@ -261,9 +213,13 @@ fn check_remote(remote: &mut dyn Remote, location: &str) -> Result<()> {
             .map(|d| d.as_nanos())
             .unwrap_or_default()
     );
-    let problems = sync::check::check(remote, &nonce)
-        .context("checking the bucket")?
-        .problems();
+    let problems = match sync::check::check(remote, &nonce) {
+        Ok(c) => c.problems(),
+        Err(e) => {
+            println!("failed");
+            return Err(e.context("checking the bucket"));
+        }
+    };
     println!(
         "{}",
         if !problems.fatal.is_empty() {
@@ -513,9 +469,9 @@ mod tests {
             .rsplit_once('/')
             .expect("URL/bucket");
         let region = std::env::var("EMUNEKO_TEST_S3_REGION").unwrap_or_else(|_| "auto".into());
-        let creds = Credentials::new(
-            std::env::var(KEY_ID_VAR).unwrap(),
-            std::env::var(SECRET_VAR).unwrap(),
+        let creds = rusty_s3::Credentials::new(
+            std::env::var(keys::KEY_ID_VAR).unwrap(),
+            std::env::var(keys::SECRET_VAR).unwrap(),
         );
         let prefix = format!(
             "emuneko-test-{}-{}",
@@ -525,7 +481,8 @@ mod tests {
                 .unwrap()
                 .as_millis()
         );
-        let mut s3 = s3::S3::new(endpoint, bucket, &prefix, &region, creds.clone()).unwrap();
+        let fixed = |c: &rusty_s3::Credentials| Box::new(keys::Fixed(c.clone()));
+        let mut s3 = s3::S3::new(endpoint, bucket, &prefix, &region, fixed(&creds)).unwrap();
 
         // The store does everything sync relies on, and the check cleans
         // up after itself.
@@ -542,8 +499,61 @@ mod tests {
         );
         no_scratch(&mut s3);
 
-        let mut fresh =
-            s3::S3::new(endpoint, bucket, &format!("{prefix}-sync"), &region, creds).unwrap();
+        let mut fresh = s3::S3::new(
+            endpoint,
+            bucket,
+            &format!("{prefix}-sync"),
+            &region,
+            fixed(&creds),
+        )
+        .unwrap();
         round_trip(&mut fresh, "s3");
+
+        if std::env::var_os("EMUNEKO_TEST_S3_ANY_TOKEN").is_none() {
+            eprintln!("skipped the session-token half: EMUNEKO_TEST_S3_ANY_TOKEN isn't set");
+            return;
+        }
+        // Keys with session tokens, from the sources that hand them out.
+        // The store must take any token with the real key (s3s-fs does:
+        // it doesn't check them), since these are made up.
+        let (id, secret) = (creds.key().to_owned(), creds.secret().to_owned());
+        let id: &'static str = Box::leak(id.into_boxed_str());
+        let secret: &'static str = Box::leak(secret.into_boxed_str());
+
+        // wrangler: a fake wrangler login and a stand-in for Cloudflare's
+        // temporary credentials API, handing out the store's key.
+        let api = keys::tests::fake_temp_credentials("tok", id, secret);
+        let p = format!("{prefix}-wrangler");
+        let mut w = keys::tests::wrangler(
+            api,
+            &keys::tests::fake_wrangler(r#"{"type":"oauth","token":"tok"}"#),
+            &s3::root(&p),
+        );
+        w.bucket = bucket.to_owned();
+        let mut s3 = s3::S3::new(endpoint, bucket, &p, &region, Box::new(w)).unwrap();
+        round_trip(&mut s3, "wrangler");
+
+        // command: keys that run out in 30 s, inside the refresh margin, so
+        // every request fetches again.
+        let count = std::env::temp_dir().join(format!("{prefix}-count"));
+        let expires = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30);
+        let cmd = format!(
+            "echo x >> '{}'; echo '{{\"Version\":1,\"AccessKeyId\":\"{id}\",\
+             \"SecretAccessKey\":\"{secret}\",\"SessionToken\":\"t\",\"Expiration\":\"{expires}\"}}'",
+            count.display()
+        );
+        let mut s3 = s3::S3::new(
+            endpoint,
+            bucket,
+            &format!("{prefix}-command"),
+            &region,
+            Box::new(keys::Command(cmd)),
+        )
+        .unwrap();
+        let c = emuneko_core::sync::check::check(&mut s3, "test").unwrap();
+        assert!(c.problems().fatal.is_empty() && c.left_behind.is_none());
+        let fetched = fs::read_to_string(&count).unwrap().lines().count();
+        fs::remove_file(&count).unwrap();
+        assert!(fetched >= 6, "fetched {fetched} times");
     }
 }

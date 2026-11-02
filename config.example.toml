@@ -53,8 +53,8 @@ kitty_transmit = "auto"
 
 # Library sync with a bucket on Cloudflare R2 (or any S3-compatible store),
 # for `emuneko sync`. It's off until endpoint and bucket are set. The access
-# key never goes here: put it in ~/.emuneko/credentials.toml or the
-# environment (see `emuneko sync --help`).
+# key itself never goes here: `credentials` says where it comes from (see
+# `emuneko sync --help`).
 [sync]
 # The bucket's S3 API endpoint. For R2 it's
 # https://<account-id>.r2.cloudflarestorage.com, with the account ID from
@@ -68,6 +68,30 @@ prefix = ""
 # The region requests are signed for. R2 takes "auto"; other stores want
 # their own, such as "us-east-1".
 region = "auto"
+# Where the access key comes from. EMUNEKO_SYNC_ACCESS_KEY_ID and
+# EMUNEKO_SYNC_SECRET_ACCESS_KEY in the environment win over all of these.
+#  "file": ~/.emuneko/credentials.toml, with access_key_id and
+#    secret_access_key under [sync].
+#  "command": run credentials_command and read the key from what it
+#    prints, JSON as for the AWS CLI's credential_process. Short-lived keys
+#    (with an Expiration) are fetched again when they run out.
+#  "wrangler": for R2, with no key stored anywhere. emuneko asks wrangler
+#    for your Cloudflare login (`wrangler login` once) and trades it with
+#    Cloudflare for a key to just this bucket and prefix, good for an hour.
+#    It needs r2_token_id.
+credentials = "file"
+# For credentials = "command": a shell command printing
+# {"Version": 1, "AccessKeyId": ..., "SecretAccessKey": ...} and optionally
+# "SessionToken" and "Expiration" (RFC 3339).
+# credentials_command = "aws configure export-credentials --profile r2 --format process"
+# For credentials = "wrangler": the Access Key ID of an R2 API token with
+# Object Read & Write on the bucket (R2 > Manage API tokens in the Cloudflare
+# dashboard). The hour's keys are cut from it. Only the ID is needed: the
+# token's secret can be thrown away.
+# r2_token_id = "<access-key-id>"
+# For credentials = "wrangler": how to run wrangler, as a shell command
+# ("npx wrangler" works too).
+wrangler = "wrangler"
 
 # Pads, one section per console. Only the running console's section is
 # used, but all of them are checked.

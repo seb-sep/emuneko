@@ -109,8 +109,9 @@ src/                   the terminal app
 │   ├── bindings.rs    [commands] + [bind.<console>] → Keymap, generic over PadButton
 │   └── doc.rs         `config guide`, `config show` and the default file, generated from the docs
 ├── sync/
-│   ├── mod.rs         `emuneko sync`: credentials, report, conflicts, sync.json
-│   ├── s3.rs          the bucket over S3 (rusty-s3 signing, ureq)
+│   ├── mod.rs         `emuneko sync`: the first-sync check, report, conflicts, sync.json
+│   ├── keys.rs        where the access key comes from: env, file, command, wrangler
+│   ├── s3.rs          the bucket over S3 (rusty-s3 signing, ureq), refreshing short-lived keys
 │   ├── listing.rs     lenient ListObjectsV2 reader
 │   └── dir.rs         the library folder as Files
 ├── cores/mod.rs       consoles() for the config, and each console's default keys
@@ -500,13 +501,48 @@ prefix = ""       # objects are <prefix>/roms/<console>/<game>/<file>
 region = "auto"   # R2; other stores want their own, such as "us-east-1"
 ```
 
-```toml
-# ~/.emuneko/credentials.toml (chmod 600), or EMUNEKO_SYNC_ACCESS_KEY_ID /
-# EMUNEKO_SYNC_SECRET_ACCESS_KEY in the environment
-[sync]
-access_key_id = "..."
-secret_access_key = "..."
-```
+The access key never goes in the config. `credentials` in `[sync]` says
+where it comes from, and `EMUNEKO_SYNC_ACCESS_KEY_ID` /
+`EMUNEKO_SYNC_SECRET_ACCESS_KEY` in the environment win over all of it:
+
+- **`credentials = "file"`** (the default) reads `~/.emuneko/credentials.toml`
+  (keep it `chmod 600`):
+
+  ```toml
+  [sync]
+  access_key_id = "..."
+  secret_access_key = "..."
+  ```
+- **`credentials = "command"`** runs `credentials_command` and reads the key
+  from what it prints. The format is the AWS CLI's `credential_process` JSON:
+  `{"Version": 1, "AccessKeyId", "SecretAccessKey"}`, with an optional
+  `"SessionToken"` and `"Expiration"`. So the key can live in the Keychain,
+  1Password, an AWS CLI profile
+  (`aws configure export-credentials --profile r2 --format process`) or
+  anything else with a CLI. Keys with an `Expiration` are fetched again two
+  minutes before they run out, mid-sync if need be.
+- **`credentials = "wrangler"`** is for R2, with no key stored anywhere:
+
+  ```toml
+  [sync]
+  endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+  bucket = "emuneko"
+  credentials = "wrangler"
+  r2_token_id = "<access-key-id>"   # of an R2 token for the bucket; its secret isn't needed
+  # wrangler = "npx wrangler"       # if it isn't on PATH
+  ```
+
+  After a one-time `wrangler login`, each sync runs
+  `wrangler auth token --json` for your Cloudflare login and sends it to
+  Cloudflare's [temporary credentials API](https://developers.cloudflare.com/api/resources/r2/subresources/temporary_credentials/methods/create/).
+  Cloudflare answers with an hour's key, cut from that R2 token, limited to
+  read and write under `<prefix>/roms/` in the bucket. The account comes from
+  the endpoint. **Untested against Cloudflare:** its docs don't say whether
+  the API takes a `wrangler login` (OAuth) token or only an API token. If
+  Cloudflare refuses the login, the error says so. Setting
+  `CLOUDFLARE_API_TOKEN` to the R2 token's value makes wrangler hand that
+  over instead, which is the case the docs describe, but then that value is
+  a secret to keep somewhere.
 
 ```sh
 emuneko sync --dry-run          # show what would be copied, copy nothing
@@ -687,13 +723,19 @@ dir, so a real `~/.emuneko/config.toml` doesn't affect them.
 
 The S3 test runs only when `EMUNEKO_TEST_S3` is set, and it works with any
 S3-compatible store. It writes under a fresh prefix. It requires the
-store to pass the first-sync check completely and leave nothing behind. Then it syncs two libraries both
-ways, including a conflict. To run it locally,
+store to pass the first-sync check completely and leave nothing
+behind. Then it syncs two libraries both ways, including a conflict. To run it locally,
 `cargo install s3s-fs --version 0.14.1 --features binary` (newer versions
 need a newer Rust), then
 `mkdir -p /tmp/s3/emuneko-test && s3s-fs --host 127.0.0.1 --access-key testkey --secret-key testsecret /tmp/s3`.
 For R2, use `EMUNEKO_TEST_S3=https://<account-id>.r2.cloudflarestorage.com/<bucket>`
 with an R2 API token's keys and leave out the region (`auto` is the default).
+With `EMUNEKO_TEST_S3_ANY_TOKEN=1` (s3s-fs only, since it doesn't check
+session tokens), the test also syncs with keys that carry made-up session
+tokens. One set comes through `credentials = "wrangler"`, with a fake
+wrangler and a stand-in for Cloudflare's API. The other comes from a
+credentials command whose keys expire inside the refresh margin, so every
+request fetches new ones.
 
 `pty_audio_test.py` runs with `--volume 0` by default (real stream, no
 sound), samples the status line for 10 s, and checks emu fps ≈ 60, the queue

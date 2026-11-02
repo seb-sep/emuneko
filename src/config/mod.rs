@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use toml::Spanned;
@@ -67,8 +67,8 @@ Video output. The matching command-line flags override these.
 const SYNC_DOC: &str = "\
 Library sync with a bucket on Cloudflare R2 (or any S3-compatible store),
 for `emuneko sync`. It's off until endpoint and bucket are set. The access
-key never goes here: put it in ~/.emuneko/credentials.toml or the
-environment (see `emuneko sync --help`).
+key itself never goes here: `credentials` says where it comes from (see
+`emuneko sync --help`).
 ";
 
 /// `[bind]`'s doc.
@@ -119,6 +119,36 @@ pub struct Sync {
     pub bucket: Option<(String, usize)>,
     pub prefix: Option<(String, usize)>,
     pub region: Option<(String, usize)>,
+    pub credentials: Option<(String, usize)>,
+    pub credentials_command: Option<(String, usize)>,
+    pub r2_token_id: Option<(String, usize)>,
+    pub wrangler: Option<(String, usize)>,
+}
+
+/// Where `emuneko sync` gets its access key (`sync.credentials`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credentials {
+    /// `"file"`: ~/.emuneko/credentials.toml.
+    File,
+    /// `"command"`: what the command prints, AWS `credential_process` JSON.
+    Command(String),
+    /// `"wrangler"`: an hour's R2 key, from Cloudflare for wrangler's login.
+    Wrangler {
+        /// How to run wrangler (a shell command).
+        wrangler: String,
+        /// The Cloudflare account, from the endpoint.
+        account: String,
+        /// The access key ID of the R2 token the hour's key derives from.
+        parent: String,
+    },
+}
+
+/// The account in an R2 endpoint, `https://<account>[.<jurisdiction>].r2.cloudflarestorage.com`.
+pub fn r2_account(endpoint: &str) -> Option<String> {
+    let host = url::Url::parse(endpoint).ok()?.host_str()?.to_owned();
+    let rest = host.strip_suffix(".r2.cloudflarestorage.com")?;
+    let account = rest.split('.').next()?;
+    (!account.is_empty()).then(|| account.to_owned())
 }
 
 /// The file as serde sees it, minus the pads.
@@ -138,6 +168,10 @@ struct RawSync {
     bucket: Option<Spanned<String>>,
     prefix: Option<Spanned<String>>,
     region: Option<Spanned<String>>,
+    credentials: Option<Spanned<String>>,
+    credentials_command: Option<Spanned<String>>,
+    r2_token_id: Option<Spanned<String>>,
+    wrangler: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -200,6 +234,8 @@ pub struct SyncKey {
     pub default: Option<&'static str>,
     /// What a value looks like, for keys without a default.
     pub example: &'static str,
+    /// What leaving a key without a default unset means.
+    pub unset: &'static str,
     /// The file's value and its line, if set.
     pub get: fn(&Sync) -> Option<(&str, usize)>,
 }
@@ -218,6 +254,7 @@ https://<account-id>.r2.cloudflarestorage.com, with the account ID from
 the R2 overview page in the Cloudflare dashboard.",
         default: None,
         example: "https://<account-id>.r2.cloudflarestorage.com",
+        unset: "unset, so sync is off",
         get: |s| sync_get(&s.endpoint),
     },
     SyncKey {
@@ -225,6 +262,7 @@ the R2 overview page in the Cloudflare dashboard.",
         doc: "The bucket's name.",
         default: None,
         example: "emuneko",
+        unset: "unset, so sync is off",
         get: |s| sync_get(&s.bucket),
     },
     SyncKey {
@@ -234,6 +272,7 @@ Where in the bucket the library goes: objects are named
 <prefix>/roms/<console>/<game>/<file>. Empty puts roms/ at the top.",
         default: Some(""),
         example: "",
+        unset: "",
         get: |s| sync_get(&s.prefix),
     },
     SyncKey {
@@ -243,7 +282,60 @@ The region requests are signed for. R2 takes \"auto\"; other stores want
 their own, such as \"us-east-1\".",
         default: Some("auto"),
         example: "",
+        unset: "",
         get: |s| sync_get(&s.region),
+    },
+    SyncKey {
+        key: "credentials",
+        doc: "\
+Where the access key comes from. EMUNEKO_SYNC_ACCESS_KEY_ID and
+EMUNEKO_SYNC_SECRET_ACCESS_KEY in the environment win over all of these.
+  \"file\": ~/.emuneko/credentials.toml, with access_key_id and
+    secret_access_key under [sync].
+  \"command\": run credentials_command and read the key from what it
+    prints, JSON as for the AWS CLI's credential_process. Short-lived keys
+    (with an Expiration) are fetched again when they run out.
+  \"wrangler\": for R2, with no key stored anywhere. emuneko asks wrangler
+    for your Cloudflare login (`wrangler login` once) and trades it with
+    Cloudflare for a key to just this bucket and prefix, good for an hour.
+    It needs r2_token_id.",
+        default: Some("file"),
+        example: "",
+        unset: "",
+        get: |s| sync_get(&s.credentials),
+    },
+    SyncKey {
+        key: "credentials_command",
+        doc: "\
+For credentials = \"command\": a shell command printing
+{\"Version\": 1, \"AccessKeyId\": ..., \"SecretAccessKey\": ...} and optionally
+\"SessionToken\" and \"Expiration\" (RFC 3339).",
+        default: None,
+        example: "aws configure export-credentials --profile r2 --format process",
+        unset: "unset; only for credentials = \"command\"",
+        get: |s| sync_get(&s.credentials_command),
+    },
+    SyncKey {
+        key: "r2_token_id",
+        doc: "\
+For credentials = \"wrangler\": the Access Key ID of an R2 API token with
+Object Read & Write on the bucket (R2 > Manage API tokens in the Cloudflare
+dashboard). The hour's keys are cut from it. Only the ID is needed: the
+token's secret can be thrown away.",
+        default: None,
+        example: "<access-key-id>",
+        unset: "unset; only for credentials = \"wrangler\"",
+        get: |s| sync_get(&s.r2_token_id),
+    },
+    SyncKey {
+        key: "wrangler",
+        doc: "\
+For credentials = \"wrangler\": how to run wrangler, as a shell command
+(\"npx wrangler\" works too).",
+        default: Some("wrangler"),
+        example: "",
+        unset: "",
+        get: |s| sync_get(&s.wrangler),
     },
 ];
 
@@ -361,6 +453,10 @@ impl Config {
                 bucket: s.bucket.map(|v| at(text, v)),
                 prefix: s.prefix.map(|v| at(text, v)),
                 region: s.region.map(|v| at(text, v)),
+                credentials: s.credentials.map(|v| at(text, v)),
+                credentials_command: s.credentials_command.map(|v| at(text, v)),
+                r2_token_id: s.r2_token_id.map(|v| at(text, v)),
+                wrangler: s.wrangler.map(|v| at(text, v)),
             },
         })
     }
@@ -377,6 +473,72 @@ impl Config {
     /// `[sync]`, as the file has it.
     pub fn sync(&self) -> &Sync {
         &self.sync
+    }
+
+    /// Where sync's access key comes from (`sync.credentials` and the keys
+    /// it needs); an error if they don't fit together.
+    pub fn sync_credentials(&self) -> Result<Credentials> {
+        let s = &self.sync;
+        let v = |o: &Option<(String, usize)>| o.as_ref().map(|(v, _)| v.clone());
+        let line = |o: &Option<(String, usize)>| o.as_ref().map_or(0, |(_, l)| *l);
+        let only = |key: &str, o: &Option<(String, usize)>, mode: &str| -> Result<()> {
+            match o {
+                Some((_, l)) => {
+                    bail!("sync.{key} (line {l}) is only for credentials = {mode:?}")
+                }
+                None => Ok(()),
+            }
+        };
+        let mode = v(&s.credentials).unwrap_or_else(|| "file".into());
+        let at = line(&s.credentials);
+        match mode.as_str() {
+            "file" => {
+                only("credentials_command", &s.credentials_command, "command")?;
+                only("r2_token_id", &s.r2_token_id, "wrangler")?;
+                only("wrangler", &s.wrangler, "wrangler")?;
+                Ok(Credentials::File)
+            }
+            "command" => {
+                only("r2_token_id", &s.r2_token_id, "wrangler")?;
+                only("wrangler", &s.wrangler, "wrangler")?;
+                match v(&s.credentials_command) {
+                    Some(c) if !c.trim().is_empty() => Ok(Credentials::Command(c)),
+                    _ => bail!(
+                        "sync.credentials is \"command\" (line {at}) but sync.credentials_command \
+                         isn't set"
+                    ),
+                }
+            }
+            "wrangler" => {
+                only("credentials_command", &s.credentials_command, "command")?;
+                let parent = match v(&s.r2_token_id) {
+                    Some(t) if !t.trim().is_empty() => t.trim().to_owned(),
+                    _ => bail!(
+                        "sync.credentials is \"wrangler\" (line {at}) but sync.r2_token_id isn't \
+                         set (the Access Key ID of an R2 API token for the bucket)"
+                    ),
+                };
+                let account = match &s.endpoint {
+                    Some((e, l)) => r2_account(e).with_context(|| {
+                        format!(
+                            "sync.credentials is \"wrangler\" (line {at}), which is only for R2, \
+                             but sync.endpoint (line {l}) isn't an R2 endpoint \
+                             (https://<account-id>.r2.cloudflarestorage.com)"
+                        )
+                    })?,
+                    None => bail!("sync.credentials is \"wrangler\" but sync.endpoint isn't set"),
+                };
+                Ok(Credentials::Wrangler {
+                    wrangler: v(&s.wrangler).unwrap_or_else(|| "wrangler".into()),
+                    account,
+                    parent,
+                })
+            }
+            other => bail!(
+                "sync.credentials (line {at}) must be \"file\", \"command\" or \"wrangler\", not \
+                 {other:?}"
+            ),
+        }
     }
 
     /// `[graphics] kitty_transmit`, if set.
@@ -434,6 +596,12 @@ impl Config {
                 "sync.bucket is set (line {line}) but sync.endpoint isn't; sync needs both"
             )),
             _ => {}
+        }
+        // How sync would authenticate only matters once it's on.
+        if s.endpoint.is_some()
+            && let Err(e) = self.sync_credentials()
+        {
+            out.push(e);
         }
         out
     }
@@ -548,6 +716,59 @@ mod tests {
             Config::parse("[sync]\nsecret = \"x\"\n").unwrap_err()
         );
         assert!(e.contains("unknown field `secret`"), "{e}");
+    }
+
+    #[test]
+    fn sync_credentials() {
+        const R2: &str =
+            "[sync]\nendpoint = \"https://acct.r2.cloudflarestorage.com\"\nbucket = \"emu\"\n";
+        let creds = |extra: &str| {
+            Config::parse(&format!("{R2}{extra}"))
+                .unwrap()
+                .sync_credentials()
+        };
+        assert_eq!(creds("").unwrap(), Credentials::File);
+        assert_eq!(
+            creds("credentials = \"command\"\ncredentials_command = \"op read x\"\n").unwrap(),
+            Credentials::Command("op read x".into())
+        );
+        assert_eq!(
+            creds("credentials = \"wrangler\"\nr2_token_id = \"tok\"\n").unwrap(),
+            Credentials::Wrangler {
+                wrangler: "wrangler".into(),
+                account: "acct".into(),
+                parent: "tok".into()
+            }
+        );
+        let err = |extra: &str| format!("{:#}", creds(extra).unwrap_err());
+        assert!(err("credentials = \"command\"\n").contains("credentials_command isn't set"));
+        assert!(err("credentials = \"wrangler\"\n").contains("r2_token_id isn't set"));
+        assert!(err("credentials = \"keychain\"\n").contains("must be \"file\""));
+        assert!(err("r2_token_id = \"tok\"\n").contains("only for credentials = \"wrangler\""));
+        assert!(
+            err("credentials = \"wrangler\"\ncredentials_command = \"x\"\nr2_token_id = \"t\"\n")
+                .contains("only for credentials = \"command\"")
+        );
+        // wrangler needs an R2 endpoint, for the account in it.
+        let cfg = Config::parse(
+            "[sync]\nendpoint = \"http://127.0.0.1:8014\"\nbucket = \"b\"\ncredentials = \"wrangler\"\n\
+             r2_token_id = \"t\"\n",
+        )
+        .unwrap();
+        let p = cfg.problems(TOY);
+        assert!(p[0].to_string().contains("isn't an R2 endpoint"), "{p:?}");
+        assert_eq!(
+            r2_account("https://abc.eu.r2.cloudflarestorage.com"),
+            Some("abc".into())
+        );
+        assert_eq!(r2_account("https://s3.amazonaws.com"), None);
+        // Sync off: credentials aren't checked.
+        assert!(
+            Config::parse("[sync]\ncredentials = \"wrangler\"\n")
+                .unwrap()
+                .problems(TOY)
+                .is_empty()
+        );
     }
 
     #[test]

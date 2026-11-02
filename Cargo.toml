@@ -19,9 +19,10 @@ toml = "1.1.8"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
 url = "2"
 percent-encoding = "2"
+jiff = "0.2"
+serde_json = "1.0.154"
 
 [dev-dependencies]
-serde_json = "1.0.154"
 
 [features]
 default = ["nes", "gba"]
