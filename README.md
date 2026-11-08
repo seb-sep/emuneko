@@ -537,12 +537,18 @@ where it comes from, and `EMUNEKO_SYNC_ACCESS_KEY_ID` /
   Cloudflare's [temporary credentials API](https://developers.cloudflare.com/api/resources/r2/subresources/temporary_credentials/methods/create/).
   Cloudflare answers with an hour's key, cut from that R2 token, limited to
   read and write under `<prefix>/roms/` in the bucket. The account comes from
-  the endpoint. **Untested against Cloudflare:** its docs don't say whether
-  the API takes a `wrangler login` (OAuth) token or only an API token. If
-  Cloudflare refuses the login, the error says so. Setting
-  `CLOUDFLARE_API_TOKEN` to the R2 token's value makes wrangler hand that
-  over instead, which is the case the docs describe, but then that value is
-  a secret to keep somewhere.
+  the endpoint. Tested against R2 with a plain `wrangler login` (OAuth):
+  Cloudflare takes it, though its docs only show an API token. The R2
+  token is made once in the dashboard (R2 > Manage API Tokens > Create User
+  API token, Object Read & Write, specific buckets); a `wrangler login`
+  can't create one. If Cloudflare ever refuses the login, the error says
+  so, and setting `CLOUDFLARE_API_TOKEN` to the R2 token's value makes
+  wrangler hand that over instead (but then that value is a secret to keep
+  somewhere).
+
+  R2 refuses a session token in a listing's query string, so the listing
+  is signed in an `Authorization` header and everything else with presigned
+  URLs.
 
 ```sh
 emuneko sync --dry-run          # show what would be copied, copy nothing

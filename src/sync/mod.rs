@@ -21,6 +21,7 @@ pub mod dir;
 pub mod keys;
 mod listing;
 pub mod s3;
+mod sigv4;
 
 pub const HELP: &str = "\
 Compares every file under ~/.emuneko/roms/<console>/<game>/ (ROMs, saves,

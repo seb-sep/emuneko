@@ -1,7 +1,9 @@
 //! [`S3`]: the bucket, over the S3 API (R2, or any S3-compatible store).
 //!
 //! Requests are signed with rusty-s3 (presigned URLs, so the signature is
-//! in the query and the conditional headers are signed too) and sent with
+//! in the query and the conditional headers are signed too), except the
+//! listing, signed in a header by `sigv4` (R2 won't take a session token in
+//! a listing's query), and sent with
 //! ureq: blocking, no async runtime. Each object is one `PUT`, so its ETag
 //! is its MD5 (see `emuneko_core::sync`); `Content-MD5` makes the store
 //! reject a body that arrives damaged.
@@ -10,7 +12,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use rusty_s3::actions::ListObjectsV2;
 use std::cell::RefCell;
 use std::time::SystemTime;
 
@@ -184,14 +185,27 @@ impl Remote for S3 {
         let mut token: Option<String> = None;
         loop {
             let creds = self.creds()?;
-            let mut action = ListObjectsV2::new(&self.bucket, Some(&creds));
-            action.with_prefix(self.root.as_str());
+            let mut query = vec![
+                ("list-type", "2"),
+                ("encoding-type", "url"),
+                ("prefix", self.root.as_str()),
+            ];
             if let Some(t) = &token {
-                action.with_continuation_token(t.as_str());
+                query.push(("continuation-token", t.as_str()));
             }
-            let url = action.sign(EXPIRES);
+            let (url, headers) = super::sigv4::get(
+                self.bucket.base_url(),
+                &query,
+                self.bucket.region(),
+                &creds,
+                jiff::Timestamp::now(),
+            );
             let what = "listing the bucket";
-            let mut resp = self.send(what, self.agent.get(url.as_str()).call())?;
+            let mut req = self.agent.get(&url);
+            for (k, v) in &headers {
+                req = req.header(*k, v);
+            }
+            let mut resp = self.send(what, req.call())?;
             if resp.status() != StatusCode::OK {
                 return Err(failure(what, resp));
             }

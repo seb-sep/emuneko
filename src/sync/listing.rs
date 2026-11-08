@@ -90,7 +90,7 @@ pub fn parse(xml: &str) -> Result<Page> {
         bail!("not a ListObjectsV2 response");
     }
     // Keys come percent-encoded when the request asked for
-    // `encoding-type=url` (rusty-s3 always does) and the store obliged.
+    // `encoding-type=url` (`S3::list` always does) and the store obliged.
     let url_encoded = element(xml, "EncodingType").is_some_and(|e| e.trim() == "url");
     let decode = |s: &str| -> Result<String> {
         let s = unescape(s)?.into_owned();

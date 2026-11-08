@@ -381,9 +381,9 @@ impl KeySource for Wrangler {
             if matches!(status, 401 | 403) {
                 m.push_str(if matches!(login, Login::Bearer { oauth: true, .. }) {
                     " (Cloudflare refused wrangler's login for this. Check that \
-                     sync.r2_token_id is the Access Key ID of an R2 token for this bucket; \
-                     if it is, a `wrangler login` can't do this, so use another \
-                     sync.credentials)"
+                     sync.r2_token_id is the Access Key ID of an R2 token with Object \
+                     Read & Write on this bucket, and that the token is still active; \
+                     `wrangler login` again if the login has lapsed)"
                 } else {
                     " (Cloudflare refused wrangler's credentials; check that \
                      sync.r2_token_id is the Access Key ID of an R2 token for this bucket)"
