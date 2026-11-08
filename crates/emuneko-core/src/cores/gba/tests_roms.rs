@@ -438,7 +438,7 @@ fn save_state_without_savedata_writes_back_on_next_game_save() {
     assert_file(&sav, &Rom::Sram.image(1));
     // A state at power-on, carrying save image 1.
     core.reset();
-    let state = core.save_state(SAVESTATE_ALL);
+    let state = core.save_state(SAVESTATE_ALL).unwrap();
     for n in 2..=3 {
         let r = run(&mut core);
         assert_eq!(r.boots_after, n);
@@ -448,7 +448,8 @@ fn save_state_without_savedata_writes_back_on_next_game_save() {
     assert_file(&sav, &Rom::Sram.image(3));
     // Load it without SAVESTATE_SAVEDATA: masked with image 1, real file
     // untouched (and our VFile still open).
-    core.load_state(&state, SAVESTATE_ALL & !SAVESTATE_SAVEDATA);
+    core.load_state(&state, SAVESTATE_ALL & !SAVESTATE_SAVEDATA)
+        .unwrap();
     assert_eq!(LIVE.with(|l| l.get()), live + 1);
     assert_file(&sav, &Rom::Sram.image(3));
     // The game boots from the state: reads counter 1 from the masked copy,
@@ -463,16 +464,57 @@ fn save_state_without_savedata_writes_back_on_next_game_save() {
     assert_eq!(r.boots_after, 3);
     frames(&mut core, SETTLE);
     core.reset();
-    let with_save = core.save_state(SAVESTATE_ALL);
+    let with_save = core.save_state(SAVESTATE_ALL).unwrap();
     run(&mut core);
     frames(&mut core, SETTLE);
     assert_file(&sav, &Rom::Sram.image(4));
-    core.load_state(&with_save, SAVESTATE_ALL);
+    core.load_state(&with_save, SAVESTATE_ALL).unwrap();
     let r = run(&mut core);
     assert_eq!((r.boots_before, r.boots_after), (3, 4));
     drop(core);
     assert_eq!(LIVE.with(|l| l.get()), live, "VFile freed exactly once");
     assert_file(&sav, &Rom::Sram.image(4));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A bad state is an error, not a panic, and leaves the game as it was.
+#[test]
+fn bad_states_are_refused_without_touching_the_game() {
+    use mgba_sys::SAVESTATE_ALL;
+    let d = tmpdir("badstate");
+    let mut core = Rom::Sram.boot(&d.join("game.sav"));
+    run(&mut core);
+    frames(&mut core, SETTLE);
+    // The bare state: the same bytes for the same console state.
+    let before = core.save_state(0).unwrap();
+    let good = core.save_state(SAVESTATE_ALL).unwrap();
+    let mut wrong_magic = good.clone();
+    wrong_magic[..4].copy_from_slice(&[0xff; 4]);
+    let mut other_game = before.clone();
+    // GBASerializedState: the cartridge title (12 bytes) sits after 8
+    // bytes of magic and BIOS checksum.
+    for b in &mut other_game[8..20] {
+        *b = b'X';
+    }
+    for (what, state) in [
+        ("empty", &[][..]),
+        ("truncated", &good[..good.len() / 2]),
+        ("wrong magic", &wrong_magic[..]),
+        ("another game", &other_game[..]),
+        ("garbage", &vec![0x5a; good.len()][..]),
+    ] {
+        let err = core
+            .load_state(state, SAVESTATE_ALL)
+            .expect_err(what)
+            .to_string();
+        assert!(err.contains("refused"), "{what}: {err}");
+        assert_eq!(core.save_state(0).unwrap(), before, "{what}: game changed");
+    }
+    // Still fine: it runs, and a good state loads.
+    frames(&mut core, 1);
+    core.load_state(&good, SAVESTATE_ALL).unwrap();
+    assert_eq!(core.save_state(0).unwrap(), before);
+    drop(core);
     let _ = fs::remove_dir_all(&d);
 }
 

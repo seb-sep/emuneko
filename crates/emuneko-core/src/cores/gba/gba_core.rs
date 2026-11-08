@@ -356,33 +356,76 @@ impl GbaCore {
             r
         }
     }
+}
 
-    pub fn save_state(&mut self, flags: u32) -> Vec<u8> {
+/// Close a VFile of ours.
+///
+/// # Safety
+///
+/// `vf` is a live VFile, not used again.
+unsafe fn close(vf: *mut m::VFile) {
+    // SAFETY: per the contract.
+    unsafe {
+        if let Some(close) = (*vf).close {
+            close(vf);
+        }
+    }
+}
+
+/// Save states (the whole console, as mGBA serializes it).
+impl GbaCore {
+    /// The console's state, as mGBA writes it with `flags`
+    /// (`SAVESTATE_*`). An error, never a panic, if mGBA can't.
+    pub fn save_state(&mut self, flags: u32) -> Result<Vec<u8>> {
         let c = self.core.as_ptr();
-        // SAFETY: a memory VFile we create, use and close here.
+        // SAFETY: a memory VFile we create, use and close here, on every
+        // path.
         unsafe {
             let vf = m::VFileMemChunk(ptr::null(), 0);
-            assert!(m::mCoreSaveStateNamed(c, vf, flags as c_int), "save state");
-            let n = (*vf).size.unwrap()(vf) as usize;
-            let mut out = vec![0u8; n];
-            (*vf).seek.unwrap()(vf, 0, clib::SEEK_SET);
-            assert_eq!(
-                (*vf).read.unwrap()(vf, out.as_mut_ptr().cast(), n),
-                n as isize
-            );
-            (*vf).close.unwrap()(vf);
+            ensure!(!vf.is_null(), "mGBA couldn't make a buffer for the state");
+            let out = (|| {
+                ensure!(
+                    m::mCoreSaveStateNamed(c, vf, flags as c_int),
+                    "mGBA couldn't save the state"
+                );
+                let size = (*vf).size.context("mGBA buffer has no size")?;
+                let seek = (*vf).seek.context("mGBA buffer can't seek")?;
+                let read = (*vf).read.context("mGBA buffer can't be read")?;
+                let n = usize::try_from(size(vf)).context("mGBA state size")?;
+                let mut out = vec![0u8; n];
+                seek(vf, 0, clib::SEEK_SET);
+                let got = read(vf, out.as_mut_ptr().cast(), n);
+                ensure!(
+                    usize::try_from(got).ok() == Some(n),
+                    "mGBA state: read {got} of {n} bytes"
+                );
+                Ok(out)
+            })();
+            close(vf);
             out
         }
     }
 
-    pub fn load_state(&mut self, state: &[u8], flags: u32) {
+    /// Load a state from [`save_state`](Self::save_state) with `flags`.
+    /// mGBA checks it (format and version, that it's for this game and
+    /// ROM, sane CPU state) before applying anything, so on an error the
+    /// running game is as it was.
+    pub fn load_state(&mut self, state: &[u8], flags: u32) -> Result<()> {
         let c = self.core.as_ptr();
         // SAFETY: VFileMemChunk copies `state`; closed here.
         unsafe {
             let vf = m::VFileMemChunk(state.as_ptr().cast(), state.len());
-            assert!(m::mCoreLoadStateNamed(c, vf, flags as c_int), "load state");
-            (*vf).close.unwrap()(vf);
+            ensure!(!vf.is_null(), "mGBA couldn't make a buffer for the state");
+            let ok = m::mCoreLoadStateNamed(c, vf, flags as c_int);
+            close(vf);
+            ensure!(
+                ok,
+                "mGBA refused the state ({} bytes): not a GBA state, damaged, \
+                 from a newer mGBA, or for another game",
+                state.len()
+            );
         }
+        Ok(())
     }
 }
 
