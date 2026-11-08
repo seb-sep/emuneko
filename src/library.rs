@@ -10,10 +10,11 @@
 //! No-Intro style file names are the best names around.
 //!
 //! The library is just folders: one added by hand is still found, by its
-//! ROM (`rom.<ext>`, one named after the folder, or the only ROM in it).
-//! Such a folder, or one from before the fixed names, is tidied up the first
-//! time it's read: the ROM becomes `rom.<ext>` and the `.sav` beside it
-//! `save.sav` (see [`tidy`]).
+//! ROM (`rom.<ext>`, one named after the folder, or the only ROM in it),
+//! and played with the `.sav` beside that ROM. Reading the library never
+//! changes it; `emuneko tidy` ([`Library::tidy`]) moves such folders, and
+//! ones from before the fixed names, onto them: the ROM becomes
+//! `rom.<ext>` and the `.sav` beside it `save.sav`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,14 +60,40 @@ pub struct Game {
     pub dir: PathBuf,
     /// The ROM file.
     pub rom: PathBuf,
+    /// The battery save (it may not exist yet).
+    save: PathBuf,
     /// `(crc32, size)`, if `game.toml` has them.
     id: Option<(u32, u64)>,
+    /// What `emuneko tidy` would do to the folder.
+    plan: Plan,
 }
 
 impl Game {
-    /// The battery save: `save.sav` in the game's folder.
+    /// The battery save: `save.sav` in the game's folder (until the folder
+    /// is tidied, maybe an old one beside the ROM).
     pub fn save(&self) -> PathBuf {
-        self.dir.join(SAVE)
+        self.save.clone()
+    }
+
+    /// What [`Library::tidy`] would do to the folder; empty if it's on the
+    /// fixed names.
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+}
+
+/// How [`Library::tidy`] moves a game folder onto the fixed names.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    /// Files to rename, `(from, to)`.
+    pub renames: Vec<(PathBuf, PathBuf)>,
+    /// `game.toml` still has the `name` and `rom` it used to, to drop.
+    pub meta: bool,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.renames.is_empty() && !self.meta
     }
 }
 
@@ -210,9 +237,11 @@ impl Library {
         let game = Game {
             console: rom.console,
             name,
+            save: dir.join(SAVE),
             dir,
             rom: rom_path,
             id: Some((crc32(&rom.data), meta.size)),
+            plan: Plan::default(),
         };
         let old_save = rom::save_path(source);
         let copied_save = match fs::read(&old_save) {
@@ -228,6 +257,40 @@ impl Library {
             added: true,
             copied_save,
         })
+    }
+
+    /// Move every game folder that isn't on the fixed names onto them, as
+    /// [`Game::plan`] says (nothing if `dry_run`). Returns the games that
+    /// weren't, as they were. Nothing is ever overwritten.
+    pub fn tidy(&self, dry_run: bool) -> Result<Vec<Game>> {
+        let untidy: Vec<Game> = self
+            .games()?
+            .into_iter()
+            .filter(|g| !g.plan.is_empty())
+            .collect();
+        if dry_run {
+            return Ok(untidy);
+        }
+        for g in &untidy {
+            for (from, to) in &g.plan.renames {
+                ensure!(
+                    !to.exists(),
+                    "not renaming {} to {}: that's already there",
+                    from.display(),
+                    to.display()
+                );
+                fs::rename(from, to)
+                    .with_context(|| format!("renaming {} to {}", from.display(), to.display()))?;
+            }
+            if g.plan.meta {
+                let path = g.dir.join(META);
+                let meta: Meta = toml::from_str(&fs::read_to_string(&path)?)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                write_atomic(&path, toml::to_string(&meta)?.as_bytes())
+                    .with_context(|| format!("writing {}", path.display()))?;
+            }
+        }
+        Ok(untidy)
     }
 
     /// The one game `query` names, ignoring case and punctuation: an exact
@@ -281,7 +344,8 @@ impl Library {
     }
 }
 
-/// A game folder, tidied up (see [`tidy`]). `None` if there's no ROM.
+/// A game folder, as it is: reading never changes anything. `None` if
+/// there's no ROM.
 fn read_game(console: Console, dir: &Path) -> Result<Option<Game>> {
     let folder = dir
         .file_name()
@@ -294,9 +358,12 @@ fn read_game(console: Console, dir: &Path) -> Result<Option<Game>> {
         ),
         Err(_) => None,
     };
-    let Some(rom) = tidy(console, dir, &folder, meta.as_ref())? else {
+    let Some((rom, save, mut plan)) = locate(console, dir, &folder, meta.as_ref())? else {
         return Ok(None);
     };
+    plan.meta = meta
+        .as_ref()
+        .is_some_and(|m| m.rom.is_some() || m.name.is_some());
     let id = meta
         .as_ref()
         .and_then(|m| u32::from_str_radix(&m.crc32, 16).ok().map(|c| (c, m.size)));
@@ -305,26 +372,28 @@ fn read_game(console: Console, dir: &Path) -> Result<Option<Game>> {
         name: folder,
         dir: dir.to_path_buf(),
         rom,
+        save,
         id,
+        plan,
     }))
 }
 
-/// `dir`'s ROM, `rom.<ext>`, after moving the folder onto the fixed names
-/// if it isn't on them yet:
+/// `dir`'s ROM and save as they are now, and what `emuneko tidy` would
+/// rename to put them on the fixed names. Changes nothing.
 ///
-/// - The ROM, if there's no `rom.<ext>`, is the one `game.toml` names, else
-///   the one named after the folder, else the only ROM there. It's renamed
-///   `rom.<its extension>`.
-/// - Its `.sav` (same stem) becomes `save.sav`, unless there already is one.
-/// - `game.toml` loses the `name` and `rom` it used to have.
+/// - The ROM is `rom.<ext>` if there is one, else the one `game.toml`
+///   names, else the one named after the folder, else the only ROM there.
+///   Tidying renames it `rom.<its extension>`.
+/// - The save is `save.sav`, or until tidied, the `.sav` beside an old ROM
+///   (same stem) if there's no `save.sav`. Tidying renames that one.
 ///
-/// Nothing is overwritten. `None` if there's no ROM.
-fn tidy(
+/// `None` if there's no ROM.
+fn locate(
     console: Console,
     dir: &Path,
     folder: &str,
     meta: Option<&Meta>,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<(PathBuf, PathBuf, Plan)>> {
     let is_rom = |p: &Path| {
         p.is_file()
             && p.file_name()
@@ -338,41 +407,34 @@ fn tidy(
         .collect();
     roms.sort();
     let stem_is = |p: &Path, stem: &str| p.file_stem().is_some_and(|s| s == stem);
-    let rom = if let Some(r) = roms.iter().find(|p| stem_is(p, ROM_STEM)) {
-        r.clone()
-    } else {
-        let legacy = meta
-            .and_then(|m| m.rom.as_deref())
-            .map(|f| dir.join(f))
-            .filter(|p| is_rom(p))
-            .or_else(|| roms.iter().find(|p| stem_is(p, folder)).cloned())
-            .or_else(|| (roms.len() == 1).then(|| roms[0].clone()));
-        let Some(old) = legacy else {
-            return Ok(None);
-        };
-        let ext = old
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_else(|| console.extension().to_owned());
-        let new = dir.join(format!("{ROM_STEM}.{ext}"));
-        fs::rename(&old, &new)
-            .with_context(|| format!("renaming {} to {}", old.display(), new.display()))?;
-        let (old_save, save) = (rom::save_path(&old), dir.join(SAVE));
-        if old_save.is_file() && !save.exists() {
-            fs::rename(&old_save, &save).with_context(|| {
-                format!("renaming {} to {}", old_save.display(), save.display())
-            })?;
-        }
-        new
-    };
-    if let Some(m) = meta
-        && (m.rom.is_some() || m.name.is_some())
-    {
-        let meta_path = dir.join(META);
-        write_atomic(&meta_path, toml::to_string(m)?.as_bytes())
-            .with_context(|| format!("writing {}", meta_path.display()))?;
+    let save = dir.join(SAVE);
+    let mut plan = Plan::default();
+    if let Some(r) = roms.iter().find(|p| stem_is(p, ROM_STEM)) {
+        return Ok(Some((r.clone(), save, plan)));
     }
-    Ok(Some(rom))
+    let legacy = meta
+        .and_then(|m| m.rom.as_deref())
+        .map(|f| dir.join(f))
+        .filter(|p| is_rom(p))
+        .or_else(|| roms.iter().find(|p| stem_is(p, folder)).cloned())
+        .or_else(|| (roms.len() == 1).then(|| roms[0].clone()));
+    let Some(old) = legacy else {
+        return Ok(None);
+    };
+    let ext = old
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| console.extension().to_owned());
+    plan.renames
+        .push((old.clone(), dir.join(format!("{ROM_STEM}.{ext}"))));
+    let old_save = rom::save_path(&old);
+    let save = if old_save.is_file() && !save.exists() {
+        plan.renames.push((old_save.clone(), save));
+        old_save
+    } else {
+        save
+    };
+    Ok(Some((old, save, plan)))
 }
 
 /// The name for a ROM read from `source`: the ROM's file name (the zip
@@ -611,6 +673,24 @@ mod tests {
         assert!(d.join("Game.sav").exists(), "the original is left alone");
     }
 
+    /// Every file under `dir` and its contents, to check nothing changed.
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    out.push((p.clone(), fs::read(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
     #[test]
     fn folders_added_by_hand_are_found() {
         let d = tmpdir("byhand");
@@ -620,13 +700,14 @@ mod tests {
         fs::write(dir.join("kirby (usa).nes"), b"kirby").unwrap();
         fs::write(dir.join("kirby (usa).sav"), b"progress").unwrap();
         fs::create_dir_all(d.join("roms/nes/empty")).unwrap();
+        let before = snapshot(&d);
         let games = lib.games().unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].name, "Kirby");
-        // Tidied up onto the fixed names.
-        assert_eq!(games[0].rom, dir.join("rom.nes"));
+        // Found where it is, with its save.
+        assert_eq!(games[0].rom, dir.join("kirby (usa).nes"));
         assert_eq!(fs::read(games[0].save()).unwrap(), b"progress");
-        assert!(!dir.join("kirby (usa).nes").exists());
+        assert!(!games[0].plan().is_empty());
         let found = lib
             .find_rom(&rom(Console::Nes, "k.nes", b"kirby"))
             .unwrap()
@@ -637,10 +718,12 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        lib.lookup("kirby", None).unwrap();
+        assert_eq!(snapshot(&d), before, "reading the library changes nothing");
     }
 
     #[test]
-    fn old_folders_move_to_the_fixed_names() {
+    fn tidy_moves_old_folders_to_the_fixed_names() {
         let d = tmpdir("tidy");
         let lib = Library::at(d.join("roms"));
         // As `load` used to leave it, but with the folder renamed since.
@@ -649,34 +732,53 @@ mod tests {
         fs::write(dir.join("minish_cap.gba"), b"rom").unwrap();
         fs::write(dir.join("minish_cap.sav"), b"save").unwrap();
         fs::write(dir.join("other.gba"), b"not this one").unwrap();
-        fs::write(
-            dir.join(META),
-            "name = \"Legend of Zelda - The Minish Cap\"\nrom = \"minish_cap.gba\"\n\
-             crc32 = \"abcebbb1\"\nsize = 3\nsource = \"/x/Minish Cap.zip\"\n",
-        )
-        .unwrap();
-        let g = lib.games().unwrap().remove(0);
-        assert_eq!(g.name, "Legend of Zelda - The Minish Cap");
-        assert_eq!(g.rom, dir.join("rom.gba"));
-        assert_eq!(fs::read(&g.rom).unwrap(), b"rom");
-        assert_eq!(fs::read(g.save()).unwrap(), b"save");
-        assert!(dir.join("other.gba").exists(), "other files are left alone");
-        assert_eq!(
-            fs::read_to_string(dir.join(META)).unwrap(),
-            "crc32 = \"abcebbb1\"\nsize = 3\nsource = \"/x/Minish Cap.zip\"\n"
-        );
-        assert_eq!(g.id, Some((0xabcebbb1, 3)));
-        // Done once: reading again changes nothing.
-        assert_eq!(lib.games().unwrap(), vec![g.clone()]);
+        let old_meta = "name = \"Legend of Zelda - The Minish Cap\"\nrom = \"minish_cap.gba\"\n\
+                        crc32 = \"abcebbb1\"\nsize = 3\nsource = \"/x/Minish Cap.zip\"\n";
+        fs::write(dir.join(META), old_meta).unwrap();
         // An existing save.sav is never overwritten.
         let dir2 = d.join("roms/nes/Both");
         fs::create_dir_all(&dir2).unwrap();
         fs::write(dir2.join("Both.nes"), b"r").unwrap();
         fs::write(dir2.join("Both.sav"), b"old").unwrap();
         fs::write(dir2.join(SAVE), b"new").unwrap();
+        assert_eq!(
+            fs::read(lib.lookup("both", None).unwrap().save()).unwrap(),
+            b"new"
+        );
+
+        // A dry run says what it would do, and does nothing.
+        let before = snapshot(&d);
+        let planned = lib.tidy(true).unwrap();
+        assert_eq!(planned.len(), 2);
+        assert_eq!(
+            planned[0].plan().renames,
+            vec![
+                (dir.join("minish_cap.gba"), dir.join("rom.gba")),
+                (dir.join("minish_cap.sav"), dir.join(SAVE)),
+            ]
+        );
+        assert!(planned[0].plan().meta);
+        assert_eq!(snapshot(&d), before);
+
+        assert_eq!(lib.tidy(false).unwrap(), planned);
+        let g = lib.lookup("minish", None).unwrap();
+        assert_eq!(g.name, "Legend of Zelda - The Minish Cap");
+        assert_eq!(g.rom, dir.join("rom.gba"));
+        assert_eq!(fs::read(&g.rom).unwrap(), b"rom");
+        assert_eq!(fs::read(g.save()).unwrap(), b"save");
+        assert!(g.plan().is_empty());
+        assert!(dir.join("other.gba").exists(), "other files are left alone");
+        assert_eq!(
+            fs::read_to_string(dir.join(META)).unwrap(),
+            "crc32 = \"abcebbb1\"\nsize = 3\nsource = \"/x/Minish Cap.zip\"\n"
+        );
+        assert_eq!(g.id, Some((0xabcebbb1, 3)));
         let g2 = lib.lookup("both", None).unwrap();
+        assert_eq!(g2.rom, dir2.join("rom.nes"));
         assert_eq!(fs::read(g2.save()).unwrap(), b"new");
-        assert!(dir2.join("Both.sav").exists());
+        assert_eq!(fs::read(dir2.join("Both.sav")).unwrap(), b"old");
+        // Done once: tidying again does nothing.
+        assert!(lib.tidy(false).unwrap().is_empty());
     }
 
     #[test]

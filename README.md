@@ -341,6 +341,7 @@ the file's sections match the documented ones.
 emuneko load "path/to/Some Game (USA).zip" game.nes   # add to the library
 emuneko load -n "Super Mario Bros. 3" smb3.nes       # ...with a name of your own
 emuneko list                                          # or `ls`
+emuneko tidy -n                                       # what tidy would rename
 emuneko play "some game"                              # play it, with its save
 emuneko path/to/game.gba                              # play a file detached
 ```
@@ -384,12 +385,16 @@ its folder.
   word. If that's still several games, it lists them; `--console` narrows
   the search. All the play options below work with it.
 - **`emuneko list`** (`ls`) prints console, name and save (size and age).
+  It only reads: folders not on the fixed names are marked `(untidy)`.
 - The library is just folders: one added by hand (a ROM named after its
-  folder, or the only ROM in it) is found without `game.toml`. The first
-  time it's read, its ROM is renamed `rom.<ext>` and the `.sav` beside it
-  `save.sav`; folders from before the fixed names (`<game>.gba`,
-  `<game>.sav`, a `name` and `rom` in `game.toml`) are moved over the same
-  way. Nothing is overwritten.
+  folder, or the only ROM in it) is found without `game.toml`, and played
+  with the `.sav` beside its ROM. Reading the library never changes it.
+- **`emuneko tidy`** moves such folders, and ones from before the fixed
+  names (`<game>.gba`, `<game>.sav`, a `name` and `rom` in `game.toml`),
+  onto the fixed names: the ROM becomes `rom.<ext>`, the `.sav` beside it
+  `save.sav`, and `game.toml` loses the old fields. Nothing is overwritten
+  (a folder that already has a `save.sav` keeps it). `emuneko tidy -n`
+  (`--dry-run`) shows what it would do.
 
 ### Detached play
 

@@ -91,6 +91,14 @@ enum Sub {
     /// List the games in the library and their saves.
     #[command(visible_alias = "ls")]
     List,
+    /// Rename the files in game folders added by hand, or from older
+    /// versions, to the fixed names: the ROM to rom.<ext>, its .sav to
+    /// save.sav. Never overwrites anything.
+    Tidy {
+        /// Only show what would change.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    },
     /// Sync the library (~/.emuneko/roms: ROMs, saves, game.toml) with the
     /// bucket in the config's [sync] section (Cloudflare R2 or any
     /// S3-compatible store).
@@ -214,6 +222,7 @@ fn main() -> Result<ExitCode> {
             name,
         }) => load(&roms, console, name.as_deref()),
         Some(Sub::List) => list(),
+        Some(Sub::Tidy { dry_run }) => tidy(dry_run),
         Some(Sub::Sync(cmd)) => sync::run(cmd),
         Some(Sub::Config(mut cmd)) => match cmd.action.take() {
             Some(action) => cli::run(cmd, action),
@@ -324,6 +333,11 @@ fn list() -> Result<ExitCode> {
         .map(|g| g.name.chars().count())
         .max()
         .unwrap_or(0);
+    let cw = games
+        .iter()
+        .map(|g| g.console.dir_name().len())
+        .max()
+        .unwrap_or(0);
     for g in &games {
         let save = match std::fs::metadata(g.save()) {
             Ok(m) => format!(
@@ -335,7 +349,54 @@ fn list() -> Result<ExitCode> {
             ),
             Err(_) => "no save".into(),
         };
-        println!("{}  {:width$}  {save}", g.console.dir_name(), g.name);
+        let mark = if g.plan().is_empty() {
+            ""
+        } else {
+            "  (untidy)"
+        };
+        println!(
+            "{:cw$}  {:width$}  {save}{mark}",
+            g.console.dir_name(),
+            g.name
+        );
+    }
+    let untidy = games.iter().filter(|g| !g.plan().is_empty()).count();
+    if untidy > 0 {
+        println!(
+            "\n{untidy} game folder{} not on the fixed names (rom.<ext>, save.sav); \
+             `emuneko tidy -n` shows what `emuneko tidy` would rename.",
+            if untidy == 1 { " is" } else { "s are" }
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `emuneko tidy`: move game folders onto the fixed names.
+fn tidy(dry_run: bool) -> Result<ExitCode> {
+    let lib = library::Library::open()?;
+    let games = lib.tidy(dry_run)?;
+    if games.is_empty() {
+        println!("Every game folder in {} is tidy.", lib.root().display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let file = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let verb = if dry_run { "would rename" } else { "renamed" };
+    for g in &games {
+        println!("{} {}:", g.console.dir_name(), g.name);
+        for (from, to) in &g.plan().renames {
+            println!("  {verb} {} → {}", file(from), file(to));
+        }
+        if g.plan().meta {
+            let verb = if dry_run { "would drop" } else { "dropped" };
+            println!("  {verb} the old name and rom fields from game.toml");
+        }
+    }
+    if dry_run {
+        println!("\nNothing changed (dry run).");
     }
     Ok(ExitCode::SUCCESS)
 }
