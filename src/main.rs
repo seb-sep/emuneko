@@ -9,8 +9,8 @@ mod named;
 mod sync;
 mod term;
 
-#[cfg(not(any(feature = "nes", feature = "gba")))]
-compile_error!("emuneko needs at least one console: enable the `nes` and/or `gba` feature");
+#[cfg(not(any(feature = "nes", feature = "gba", feature = "snes")))]
+compile_error!("emuneko needs at least one console: enable `nes`, `gba` and/or `snes`");
 
 use emuneko_core::cores::{self as core_api, Core, Frame, VideoSpec};
 use emuneko_core::{rom, saves};
@@ -38,7 +38,7 @@ const DUMP_RATE: u32 = 48_000;
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "emuneko: NES and Game Boy Advance emulator for the terminal (half-block or kitty graphics, with audio)",
+    about = "emuneko: NES, Game Boy Advance and SNES emulator for the terminal (half-block or kitty graphics, with audio)",
     after_help = "`emuneko ROM` plays a file detached: nothing is added to the library and \
                   no save is read or written (unless --save is given). `emuneko load ROM` adds \
                   it to ~/.emuneko/roms, then `emuneko play NAME` plays it with its save.\n\n\
@@ -54,7 +54,8 @@ struct Cli {
     command: Option<Sub>,
 
     /// Path to a ROM to play detached: iNES (.nes), Game Boy Advance (.gba),
-    /// or a .zip containing one (the first .nes/.gba entry is used).
+    /// Super Nintendo (.sfc/.smc), or a .zip containing one (the first such
+    /// entry is used).
     #[arg(required = true)]
     rom: Option<PathBuf>,
 

@@ -3,7 +3,7 @@
 //!
 //! Each console's pad is designed by hand: [`layout`] has one [`Layout`]
 //! per console (which controls, in what order, labeled how), and the CSS
-//! class it names places them (`.pad.nes`, `.pad.gba` in index.html). The
+//! class it names places them (`.pad.nes`, `.pad.gba`, `.pad.snes` in index.html). The
 //! match over consoles is exhaustive, so a new console doesn't build until
 //! it has a pad, and a test checks every pad has each of its console's
 //! buttons exactly once. The pad is rebuilt on every load.
@@ -62,11 +62,29 @@ const GBA: Layout = Layout {
     ],
 };
 
+/// SNES: L and R on top, the D-pad, the X/Y/B/A diamond, Select and
+/// Start. (The web build has no SNES core, but the pad is ready.)
+const SNES: Layout = Layout {
+    class: "snes",
+    controls: &[
+        Control::Button("l", "L"),
+        Control::Button("r", "R"),
+        DPAD,
+        Control::Button("x", "X"),
+        Control::Button("y", "Y"),
+        Control::Button("a", "A"),
+        Control::Button("b", "B"),
+        Control::Button("select", "SELECT"),
+        Control::Button("start", "START"),
+    ],
+};
+
 /// The pad for `console`.
 pub fn layout(console: Console) -> &'static Layout {
     match console {
         Console::Nes => &NES,
         Console::Gba => &GBA,
+        Console::Snes => &SNES,
     }
 }
 

@@ -15,6 +15,7 @@ pub mod gba;
 pub mod nes;
 mod open;
 pub mod samples;
+pub mod snes;
 
 pub use frame::{BYTES_PER_PIXEL, Frame, Rect};
 pub use open::{Options, WithCore, open, supported};

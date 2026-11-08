@@ -43,7 +43,7 @@ mod tests {
     use super::*;
     use crate::input::keys::PhysKey;
     use crate::input::{Action, Command};
-    use emuneko_core::cores::{gba, nes};
+    use emuneko_core::cores::{gba, nes, snes};
     use nes::NesButton;
 
     fn nes(toml: &str) -> Result<Keymap<NesButton>> {
@@ -65,6 +65,8 @@ mod tests {
         assert_eq!(nes(text).unwrap(), nes("").unwrap());
         let gba = |t: &str| keymap::<gba::GbaButton>(&Config::parse(t).unwrap()).unwrap();
         assert_eq!(gba(text), gba(""));
+        let snes = |t: &str| keymap::<snes::SnesButton>(&Config::parse(t).unwrap()).unwrap();
+        assert_eq!(snes(text), snes(""));
         let cfg = Config::parse(text).unwrap();
         assert!(cfg.problems(consoles()).is_empty());
         for c in consoles() {
@@ -116,12 +118,30 @@ mod tests {
     }
 
     #[test]
+    fn snes_defaults() {
+        let km = keymap::<snes::SnesButton>(&Config::default()).unwrap();
+        let b = |c| km.get(PhysKey::Char(c));
+        use snes::SnesButton as S;
+        for (k, want) in [
+            ('x', S::A),
+            ('z', S::B),
+            ('i', S::X),
+            ('u', S::Y),
+            ('y', S::L),
+            ('o', S::R),
+        ] {
+            assert_eq!(b(k), Some(Action::Button(want)), "{k}");
+        }
+        assert_eq!(b('q'), Some(Action::Command(Command::Quit)));
+    }
+
+    #[test]
     fn unknown_console() {
-        let e = err("[commands]\n[bind.snes]\na = \"x\"\n");
+        let e = err("[commands]\n[bind.genesis]\na = \"x\"\n");
         assert!(
-            e.contains("unknown console `snes`")
+            e.contains("unknown console `genesis`")
                 && e.contains("line 2")
-                && e.contains("`nes`, `gba`"),
+                && e.contains("`nes`, `gba`, `snes`"),
             "{e}"
         );
     }

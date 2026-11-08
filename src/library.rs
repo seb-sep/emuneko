@@ -1,5 +1,5 @@
 //! The game library: `~/.emuneko/roms/<console>/<game>/`, one folder per
-//! game holding its ROM (`<game>.nes`/`<game>.gba`, extracted if it came in
+//! game holding its ROM (`<game>.nes`/`.gba`/`.sfc`, extracted if it came in
 //! a zip), its battery save (`<game>.sav`) and `game.toml` (name, ROM file,
 //! CRC32 and size, where it was imported from).
 //!
@@ -428,6 +428,30 @@ mod tests {
             name: name.into(),
             data: data.to_vec(),
         }
+    }
+
+    #[test]
+    fn snes_games_go_under_snes_as_sfc() {
+        let d = tmpdir("snes");
+        let lib = Library::at(d.join("roms"));
+        // A copier-headered .smc is imported as the bare .sfc image.
+        let r = rom(Console::Snes, "Super Game (USA).smc", b"snes rom");
+        let g = lib
+            .import(&r, &d.join("Super Game (USA).smc"))
+            .unwrap()
+            .game;
+        assert_eq!(
+            g.rom,
+            d.join("roms/snes/Super Game (USA)/Super Game (USA).sfc")
+        );
+        assert_eq!(g.save(), g.dir.join("Super Game (USA).sav"));
+        // A folder added by hand, with an .smc in it, is found too.
+        let hand = d.join("roms/snes/Other");
+        fs::create_dir_all(&hand).unwrap();
+        fs::write(hand.join("whatever.smc"), b"x").unwrap();
+        let games = lib.games().unwrap();
+        assert_eq!(games.len(), 2, "{games:?}");
+        assert!(games.iter().all(|g| g.console == Console::Snes));
     }
 
     #[test]

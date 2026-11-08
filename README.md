@@ -1,13 +1,14 @@
 # emuneko
 
-An NES and Game Boy Advance emulator frontend that renders directly in the
+An NES, Game Boy Advance and Super Nintendo emulator frontend that renders directly in the
 terminal with Unicode half-block characters, or with real pixels via the
 [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 when the terminal supports it, with audio via `cpal`.
 
 Emulation is done by [`tetanes-core`](https://crates.io/crates/tetanes-core)
-(NES) and [mGBA](https://github.com/mgba-emu/mgba) 0.10.5 (GBA, built from
-source in `crates/mgba-sys`); this crate is only the terminal frontend (video +
+(NES), [mGBA](https://github.com/mgba-emu/mgba) 0.10.5 (GBA, built from
+source in `crates/mgba-sys`) and [Snes9x](https://github.com/snes9xgit/snes9x)
+1.63 (SNES, built from source in `crates/snes9x-sys`); this crate is only the terminal frontend (video +
 input + audio output + frame pacing + saves).
 
 ![gameplay at 1:1](docs/gameplay-1x.png)
@@ -23,29 +24,36 @@ git submodule update --init
 cargo build --release
 ```
 
-Each console is a cargo feature, `nes` and `gba`, both on by default; build
-with either or both. GBA builds mGBA from source, so it needs **cmake**
+Each console is a cargo feature, `nes`, `gba` and `snes`, all on by
+default; build with any of them. GBA builds mGBA from source, so it needs **cmake**
 (3.5+), **a C compiler** (clang or gcc) and **libclang** (for bindgen; on
 macOS the Xcode command line tools provide it, on Debian/Ubuntu install
 `libclang-dev`), plus the `crates/mgba-sys/mgba` submodule. Without them,
-build the NES-only binary, which needs only Rust:
+build the NES-only binary, which needs only Rust. SNES builds Snes9x's C++
+core and its libretro frontend with the `cc` crate (no cmake), so it needs
+**a C++17 compiler** and **libclang**, plus the `crates/snes9x-sys/snes9x`
+submodule; it's native only (the browser app doesn't have it). Snes9x is
+licensed for **non-commercial use only** (see [Licenses](#licenses)):
 
 ```sh
 cargo build --release -p emuneko --no-default-features --features nes
 ```
 
 (`-p emuneko`, because cargo unifies features across a workspace build: with
-the browser app in the same build, GBA would come back.) The ROM of a
+the browser app in the same build, GBA would come back. Likewise
+`--features snes` for a SNES-only build.) The ROM of a
 console left out is refused with a message saying which feature it needs.
 
 The repo is one cargo workspace: the terminal app at the root, plus
-`crates/emuneko-core`, `crates/mgba-sys` and `web/`, sharing one
-`Cargo.lock` and `target/`. The first GBA build compiles mGBA (~15 s).
+`crates/emuneko-core`, `crates/mgba-sys`, `crates/snes9x-sys` and `web/`,
+sharing one `Cargo.lock` and `target/`. The first GBA build compiles mGBA
+(~15 s), the first SNES build Snes9x (~1 min; it's built optimized even in
+debug builds).
 
 ## Layout
 
 Two crates and two frontends. `crates/emuneko-core` is the emulation side
-with no I/O of its own: the `Core` trait, the NES and GBA cores behind it,
+with no I/O of its own: the `Core` trait, the NES, GBA and SNES cores behind it,
 each console's button enum, battery saves through a `SaveStore`, and ROM
 detection. The terminal app (`src/`) and the browser app (`web/`) are
 frontends on top of it; neither knows which emulator is running.
@@ -80,12 +88,15 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 │   ├── nes/
 │   │   ├── mod.rs        NesButton
 │   │   └── tetanes.rs    TetanesCore, `nes` feature
-│   └── gba/
-│       ├── mod.rs        GbaButton
-│       ├── gba_core.rs   GbaCore (mGBA behind the Core trait), `gba` feature
-│       ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
-│       ├── vfile.rs      SaveFile: our VFile for mGBA, persisting to the Battery
-│       └── tests_roms.rs save tests driven by tests/roms/saves
+│   ├── gba/
+│   │   ├── mod.rs        GbaButton
+│   │   ├── gba_core.rs   GbaCore (mGBA behind the Core trait), `gba` feature
+│   │   ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
+│   │   ├── vfile.rs      SaveFile: our VFile for mGBA, persisting to the Battery
+│   │   └── tests_roms.rs save tests driven by tests/roms/saves
+│   └── snes/
+│       ├── mod.rs        SnesButton
+│       └── snes9x.rs     SnesCore (Snes9x's libretro API behind the Core trait), `snes` feature
 ├── pad.rs             PadButton trait, PadState
 ├── saves/
 │   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
@@ -98,6 +109,7 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 ├── rom.rs             Console, console detection (extension / header), .zip reader, .sav path
 └── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm (plus its browser glue); `mgba/` is the submodule
+crates/snes9x-sys/     Snes9x's core + libretro frontend built with cc (static) + bindgen, native only; `snes9x/` is the submodule
 src/                   the terminal app
 ├── main.rs            CLI, run loop and --dump, generic over any Core
 ├── cli.rs             `emuneko config validate|show|guide|init|edit`
@@ -131,7 +143,9 @@ src/                   the terminal app
     └── kitty.rs       kitty keyboard protocol decoder
 web/                   the browser app (see web/README.md)
 tests/gba.rs           headless GBA tests (PNG dumps, .sav round trip, WAV, errors)
+tests/snes.rs          headless SNES tests (PNG dumps, SRAM .sav round trip, copier header, WAV)
 tests/roms/flashcount/ tiny public-domain GBA test ROMs and their source
+tests/roms/sramcount/  a tiny public-domain SNES test ROM (SRAM boot counter) and its generator
 tests/roms/saves/      public-domain save test ROMs (SRAM, flash, EEPROM) in C
 ```
 
@@ -207,19 +221,23 @@ losing focus clears all held keys (release events for keys let go in another
 window never arrive). Hotkeys (`q`/Esc/Ctrl-C quit, `p` pause, `r` reset, Tab
 status line) never reach the pad. The status line shows the held buttons.
 
-| Button | Keys (NES and GBA) |
-|---|---|
-| D-pad | Arrows / WASD |
-| A | X / K |
-| B | Z / J |
-| L (GBA) | U / C |
-| R (GBA) | I / V |
-| Start | Enter |
-| Select | Space / Backspace / Shift |
+| Button | NES and GBA | SNES |
+|---|---|---|
+| D-pad | Arrows / WASD | Arrows / WASD |
+| A | X / K | X / K |
+| B | Z / J | Z / J |
+| X | | I |
+| Y | | U |
+| L | U / C (GBA) | Y / C |
+| R | I / V (GBA) | O / V |
+| Start | Enter | Enter |
+| Select | Space / Backspace / Shift | Space / Backspace / Shift |
 
 The GBA shares the NES keys for the buttons both have. L and R sit next to
 them: `U`/`I` above `J`/`K` (B/A) on the right hand, and `C`/`V` continuing the
-`Z`/`X` row on the left.
+`Z`/`X` row on the left. The SNES keeps the same A/B, puts Y and X on `U`/`I`
+above B and A (the face buttons' shape on the controller), and moves L and R
+out to `Y`/`O` on either side of them (`C`/`V` too, as on the GBA).
 
 `P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
 
@@ -372,7 +390,9 @@ and no save is read or written; what the game saves lasts until you quit
 (the status line says `not kept`). `--save PATH` opts into a save file.
 
 The console comes from the extension: `.nes` → NES, `.gba` (or `.agb`) →
-GBA. For a `.zip`, the first `.nes` or `.gba` entry is used, read in memory
+GBA, `.sfc` or `.smc` → SNES (a 512-byte copier header, when the size says
+there is one, is dropped). For a `.zip`, the first `.nes`, `.gba`, `.sfc` or
+`.smc` entry is used, read in memory
 (the zip isn't extracted or modified). Anything else is an error that suggests
 `--console`. Stored and deflated zip entries are supported (no ZIP64 or
 encryption).
@@ -417,7 +437,7 @@ chosen).
 ## Battery saves
 
 Battery saves are the cartridge memory a game writes to keep progress (GBA
-SRAM, Flash and EEPROM; NES battery-backed PRG-RAM), as opposed to emulator
+SRAM, Flash and EEPROM; NES battery-backed PRG-RAM; SNES cartridge SRAM), as opposed to emulator
 snapshots. They work the same way for every core, through `crates/emuneko-core/src/saves/`:
 
 - **Where:** with `play`, in the game's library folder next to its ROM
@@ -484,6 +504,28 @@ ones; coding agents get the same as the repo skill
 reloads, growth, a crash right after a save, write failures, save states and
 the RTC block. The NES battery tests in `crates/emuneko-core/src/cores/nes.rs` build a tiny
 counter ROM in the test itself.
+
+### SNES
+
+The save is the cartridge SRAM Snes9x exposes as `RETRO_MEMORY_SAVE_RAM`
+(its size comes from the ROM header, 2–128 KiB; the same raw bytes as other
+emulators' `.srm`, so those can be renamed to `.sav` and dropped in).
+Like the NES, Snes9x doesn't say when a game has finished saving, so
+`Settle` writes once the SRAM has been unchanged for 15 frames, and the
+core writes again when it closes. A cart without SRAM has no save.
+
+Snes9x keeps the console in C++ globals and libretro's callbacks carry no
+context, so there's one SNES per process (the terminal only ever runs one).
+Video comes out of its libretro frontend at 256×224 with overscan cropped,
+or 512 wide in the hi-res modes and 448 tall interlaced, and can change size
+between frames; both renderers show those at the normal picture's aspect
+(half-block averages pixel pairs, kitty doubles the other axis). Audio is
+stereo at Snes9x's 32040 Hz, resampled to the device's rate.
+
+`tests/roms/sramcount/` is a tiny generated SNES ROM (an SRAM boot counter,
+see its README); `cargo test` runs it through `SnesCore` and through the
+binary (`tests/snes.rs`). To also boot a real game in the core tests, set
+`EMUNEKO_SNES_ROM=path/to/game.sfc`.
 
 ## Sync
 
@@ -703,7 +745,7 @@ frames sent vs. skipped as unchanged).
 ### Tests
 
 ```sh
-cargo test --workspace                             # everything: unit tests, GBA save-ROM tests, tests/gba.rs (headless GBA), mgba-sys's layout checks, web's native tests
+cargo test --workspace                             # everything: unit tests, GBA save-ROM tests, tests/gba.rs and tests/snes.rs (headless), mgba-sys's layout checks, web's native tests
 cargo test -p emuneko --no-default-features --features nes   # a one-console build (or --features gba)
 EMUNEKO_TEST_S3=http://127.0.0.1:8014/emuneko-test EMUNEKO_TEST_S3_REGION=us-east-1 \
   EMUNEKO_SYNC_ACCESS_KEY_ID=testkey EMUNEKO_SYNC_SECRET_ACCESS_KEY=testsecret \
@@ -757,7 +799,7 @@ cargo run --release -- game.nes --dump 1700 --dump-size 256x112 \
 cat frame.ans                                  # view it in a terminal
 python3 tools/ans2png.py frame.ans frame.png 4 8   # or render to PNG
 
-# Also write the run's audio (48 kHz 16-bit; mono for NES, stereo for GBA);
+# Also write the run's audio (48 kHz 16-bit; mono for NES, stereo for GBA/SNES);
 # prints duration/peak/RMS
 cargo run --release -- game.nes --dump 2400 --hold start:200-205 \
   --hold start:400-405 --hold start:600-605 --dump-wav run.wav > /dev/null
@@ -789,6 +831,7 @@ No game ROMs are included. For a free NES test ROM, grab `nova.nes` from
 [NovaSquirrel/NovaTheSquirrel releases](https://github.com/NovaSquirrel/NovaTheSquirrel/releases).
 `tests/roms/flashcount/` has two tiny public-domain GBA ROMs written for the
 tests (a Flash save boot counter), with their source; see its README.
+`tests/roms/sramcount/` is the same idea for the SNES (SRAM).
 
 ## Licenses
 
@@ -797,5 +840,18 @@ GBA emulation uses [mGBA](https://github.com/mgba-emu/mgba) (Copyright ©
 [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Its unmodified
 source is the git submodule `crates/mgba-sys/mgba` (tag 0.10.5), with its
 `LICENSE` file; binaries built with the `gba` feature contain MPL-2.0 code,
-whose source is available at that link. NES emulation uses
+whose source is available at that link.
+
+SNES emulation uses [Snes9x](https://github.com/snes9xgit/snes9x) (copyright
+the Snes9x authors listed in its `LICENSE`), whose license allows using,
+modifying and distributing it free of charge for **non-commercial purposes
+only**, with its license and copyright notice in every copy and derived
+work; commercial use (selling it or software derived from it, bundling it
+with commercial products) needs the copyright holders' permission. That's fine while emuneko is private, but it matters before a
+public release or any commercial use: ship builds without the `snes`
+feature, or get permission. Its unmodified source is the git submodule
+`crates/snes9x-sys/snes9x` (tag 1.63), built with its own libretro frontend
+(`libretro/libretro.cpp`) and `filter/snes_ntsc.c` (LGPL-2.1, by Shay Green).
+
+NES emulation uses
 [tetanes-core](https://github.com/lukexor/tetanes) (MIT/Apache-2.0).

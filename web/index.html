@@ -64,6 +64,16 @@
       "dpad dpad dpad .  b ."
       ".    sel  sel  st st .";
   }
+  .pad.snes {
+    grid-template-columns: 1fr 1fr 1fr 0.4fr 1fr 1fr 1fr;
+    grid-template-rows: auto 1fr 1fr 1fr auto;
+    grid-template-areas:
+      "l    l    .    .  .  r  r"
+      "dpad dpad dpad .  .  x  ."
+      "dpad dpad dpad .  y  .  a"
+      "dpad dpad dpad .  .  b  ."
+      ".    sel  sel  .  st st .";
+  }
   .btn {
     display: flex; align-items: center; justify-content: center;
     background: #2b2b35; color: #bbb; font-weight: 600; letter-spacing: 0.05em;
@@ -72,11 +82,13 @@
   .l { grid-area: l; } .r { grid-area: r; }
   .l, .r { height: 40px; border-radius: 12px; }
   .a { grid-area: a; } .b { grid-area: b; }
-  .a, .b {
+  .x { grid-area: x; } .y { grid-area: y; }
+  .a, .b, .x, .y {
     width: 100%; aspect-ratio: 1; border-radius: 50%; align-self: center;
     font-size: 22px; background: #5a2a3a; color: #f3c6d2;
   }
-  .a.held, .b.held { background: #a04a66; color: #fff; }
+  .x, .y { background: #2a3a5a; color: #c6d2f3; }
+  .a.held, .b.held, .x.held, .y.held { background: #a04a66; color: #fff; }
   .select { grid-area: sel; } .start { grid-area: st; }
   .select, .start { height: 30px; border-radius: 15px; font-size: 11px; margin: 0 8px; }
 
