@@ -107,6 +107,11 @@ impl Tty {
         Ok(n > 0)
     }
 
+    /// Wait up to `timeout` for input (or a signal); true if there is some.
+    pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
+        self.readable(timeout)
+    }
+
     /// One byte, or None on timeout.
     fn read_byte(&self, timeout: Duration) -> io::Result<Option<u8>> {
         if !self.readable(timeout.max(Duration::from_millis(1)))? {

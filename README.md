@@ -344,6 +344,7 @@ the file's sections match the documented ones.
 ## Usage
 
 ```sh
+emuneko                                               # the launcher: pick a game or snapshot
 emuneko load "path/to/Some Game (USA).zip" game.nes   # add to the library
 emuneko load -n "Super Mario Bros. 3" smb3.nes       # ...with a name of your own
 emuneko list                                          # or `ls`
@@ -357,6 +358,29 @@ emuneko path/to/game.gba                              # play a file detached
 ```
 
 (From a checkout, `cargo run --release -- <args>`.)
+
+### Launcher
+
+`emuneko` on its own opens the launcher (`src/launcher.rs`): the library as
+a tree, games nested under their console and each game's snapshots under it
+(newest first), with its save and snapshot count.
+
+| Key | Does |
+| --- | --- |
+| ↑/↓, k/j (Ctrl+P/N) | move; held, they repeat |
+| PgUp/PgDn, Ctrl+U/D | a screen at a time |
+| g/G, Home/End | top/bottom |
+| Enter | on a console: open/close it; on a game: play it; on a snapshot: play from it |
+| →/l | open (a console's games, a game's snapshots) |
+| ←/h | close, or go up to the parent |
+| q, Escape, Ctrl+C | quit |
+
+Quitting a game brings you back to the launcher, on the same game, with
+the library read again (so a snapshot just taken is there). If a game
+can't start, why is on the launcher's bottom line. These keys are fixed;
+the config's bindings are for playing. The flags after `emuneko` apply to
+whatever it starts (`emuneko --mute`, `emuneko --console snes` for only
+the SNES games).
 
 ### Library
 

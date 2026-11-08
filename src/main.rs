@@ -4,6 +4,7 @@ mod config;
 mod cores;
 mod graphics;
 mod input;
+mod launcher;
 mod library;
 mod named;
 mod sync;
@@ -42,7 +43,9 @@ const DUMP_RATE: u32 = 48_000;
 #[command(
     version,
     about = "emuneko: NES, Game Boy Advance and SNES emulator for the terminal (half-block or kitty graphics, with audio)",
-    after_help = "`emuneko ROM` plays a file detached: nothing is added to the library and \
+    after_help = "`emuneko` on its own opens the launcher: the library's games by console, \
+                  and their snapshots, to pick with the arrow keys (or j/k) and Enter.\n\n\
+                  `emuneko ROM` plays a file detached: nothing is added to the library and \
                   no save is read or written (unless --save is given). `emuneko load ROM` adds \
                   it to ~/.emuneko/roms, then `emuneko play NAME` plays it with its save.\n\n\
                   Run `emuneko config guide` for every config setting. To run a ROM file \
@@ -58,8 +61,7 @@ struct Cli {
 
     /// Path to a ROM to play detached: iNES (.nes), Game Boy Advance (.gba),
     /// Super Nintendo (.sfc/.smc), or a .zip containing one (the first such
-    /// entry is used).
-    #[arg(required = true)]
+    /// entry is used). Without one (or a subcommand), the launcher opens.
     rom: Option<PathBuf>,
 
     #[command(flatten)]
@@ -223,13 +225,12 @@ struct Args {
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
-        None => {
-            let rom = cli
-                .rom
-                .as_deref()
-                .expect("clap requires a ROM without a subcommand");
-            play(rom, cli.args.save.clone(), &cli.args, None).map(|()| ExitCode::SUCCESS)
-        }
+        None => match cli.rom.as_deref() {
+            Some(rom) => {
+                play(rom, cli.args.save.clone(), &cli.args, None).map(|()| ExitCode::SUCCESS)
+            }
+            None => launch(&cli.args),
+        },
         Some(Sub::Play {
             name,
             snapshot,
@@ -271,6 +272,42 @@ fn main() -> Result<ExitCode> {
                 Ok(ExitCode::from(2))
             }
         },
+    }
+}
+
+/// Plain `emuneko`: the launcher, then the game picked in it, then back
+/// to the launcher (on the game it left), until the user quits it.
+fn launch(args: &Args) -> Result<ExitCode> {
+    let lib = library::Library::open()?;
+    let mut tree = launcher::Tree::read(&lib, args.console, None)?;
+    if tree.is_empty() {
+        return list_empty(&lib, args.console);
+    }
+    let root = lib.root().display().to_string();
+    let root = match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && root.starts_with(&h) => format!("~{}", &root[h.len()..]),
+        _ => root,
+    };
+    loop {
+        let pick = {
+            // Its own session (no graphics probe), gone before the game's.
+            let mut session = Session::enter(RendererMode::Halfblock, TransmitMode::Auto)?;
+            launcher::pick(&mut session, &mut tree, &root)?
+        };
+        let Some(pick) = pick else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        let name = pick.game.name.clone();
+        let save = args.save.clone().unwrap_or_else(|| pick.game.save());
+        let in_lib = InLibrary {
+            snapshots: pick.game.snapshot_dir(),
+            restore: pick.snapshot,
+        };
+        let message = play(&pick.game.rom, Some(save), args, Some(in_lib))
+            .err()
+            .map(|e| format!("{name}: {e:#}"));
+        tree = launcher::Tree::read(&lib, args.console, Some(&tree))?;
+        tree.message = message;
     }
 }
 
@@ -959,11 +996,15 @@ fn run<C: Core>(
     core.set_audio(pacer.sample_rate());
 
     let mut session = Session::enter(renderer, transmit)?;
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
-        default_hook(info);
-    }));
+    // Once: from the launcher, games run one after another.
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_terminal();
+            default_hook(info);
+        }));
+    });
 
     let mut hb: Box<dyn Renderer> = match session.gfx {
         Some((t, cell_px)) => Box::new(KittyGfx::new(

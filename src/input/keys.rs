@@ -60,7 +60,6 @@ impl Mods {
     pub const CTRL: Mods = Mods(4);
     #[cfg(test)]
     pub const NONE: Mods = Mods(0);
-    #[cfg(test)]
     pub const SHIFT: Mods = Mods(1);
 
     pub fn contains(self, m: Mods) -> bool {
