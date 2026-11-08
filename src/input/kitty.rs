@@ -54,9 +54,13 @@ impl KeyboardProtocol for Kitty {
             }
         }
         self.buf.drain(..i);
-        if self.buf.is_empty() {
+        // The clock is for a sequence that stops arriving: restart it when
+        // anything was consumed, or a steady stream of keys that happens to
+        // split sequences across reads would eventually drop a good one.
+        if self.buf.is_empty() || i > 0 {
             self.pending_since = None;
-        } else {
+        }
+        if !self.buf.is_empty() {
             let since = *self.pending_since.get_or_insert(now);
             if now.duration_since(since) > STALE {
                 // Garbage or a truncated sequence: drop the escape byte and
@@ -275,6 +279,25 @@ mod tests {
                 key(PhysKey::Char('w'), Edge::Down, Mods::NONE),
                 key(PhysKey::Char('w'), Edge::Up, Mods::NONE),
             ]
+        );
+    }
+
+    #[test]
+    fn split_sequences_in_a_steady_stream_are_kept() {
+        // Each read ends halfway through a sequence; with more than STALE
+        // between the first and last, nothing may be dropped.
+        let mut k = Kitty::default();
+        let mut out = Vec::new();
+        let t0 = Instant::now();
+        let reads: [&[u8]; 4] = [b"\x1b[100", b"u\x1b[105", b"u\x1b[10", b"7u"];
+        for (n, r) in reads.iter().enumerate() {
+            k.decode(r, t0 + STALE * n as u32, &mut out);
+        }
+        assert_eq!(
+            out,
+            ['d', 'i', 'k']
+                .map(|c| key(PhysKey::Char(c), Edge::Down, Mods::NONE))
+                .to_vec()
         );
     }
 

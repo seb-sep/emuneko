@@ -783,6 +783,7 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     let mut paused = false;
     let mut show_stats = true;
     let mut pad = PadState::default();
+    let mut trace = InputTrace::open()?;
 
     // Rolling stats.
     let mut win_start = Instant::now();
@@ -805,6 +806,9 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
         session
             .keyboard
             .decode(&tty_bytes, Instant::now(), &mut events);
+        if let Some(t) = &mut trace {
+            t.read(&tty_bytes, &events);
+        }
         for ev in &events {
             match ev {
                 TermEvent::Focus(false) => input.release_all(),
@@ -855,6 +859,9 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
         // ---- emulate ----
         // Sampled even while paused, so taps made during a pause don't fire later.
         let sampled = input.sample();
+        if let Some(t) = &mut trace {
+            t.frame(&sampled, paused);
+        }
         if !paused {
             pad = sampled;
             if let Some(a) = core.step(pad)?.audio {
@@ -923,4 +930,66 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     drop(stdout);
     drop(session);
     Ok(())
+}
+
+/// `EMUNEKO_INPUT_LOG=PATH`: log every tty read (raw bytes and the events
+/// decoded from them) and every change in the sampled pad, with times and
+/// frame numbers, to debug lost or stuck buttons.
+struct InputTrace {
+    out: io::BufWriter<std::fs::File>,
+    start: Instant,
+    frame: u64,
+    last: String,
+}
+
+impl InputTrace {
+    fn open() -> Result<Option<InputTrace>> {
+        let Some(path) = std::env::var_os("EMUNEKO_INPUT_LOG") else {
+            return Ok(None);
+        };
+        let f = std::fs::File::create(&path)
+            .with_context(|| format!("creating {}", Path::new(&path).display()))?;
+        Ok(Some(InputTrace {
+            out: io::BufWriter::new(f),
+            start: Instant::now(),
+            frame: 0,
+            last: String::new(),
+        }))
+    }
+
+    fn ms(&self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn read(&mut self, bytes: &[u8], events: &[TermEvent]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let raw: String = bytes.escape_ascii().to_string();
+        let _ = writeln!(
+            self.out,
+            "{:10.1} frame {} read {raw}",
+            self.ms(),
+            self.frame
+        );
+        for ev in events {
+            let _ = writeln!(self.out, "{:10.1}   {ev:?}", self.ms());
+        }
+    }
+
+    fn frame<B: emuneko_core::pad::PadButton>(&mut self, pad: &PadState<B>, paused: bool) {
+        self.frame += 1;
+        let now = pad.display();
+        if now != self.last {
+            let p = if paused { " (paused)" } else { "" };
+            let _ = writeln!(
+                self.out,
+                "{:10.1} frame {} pad {now}{p}",
+                self.ms(),
+                self.frame
+            );
+            self.last = now;
+        }
+        let _ = self.out.flush();
+    }
 }

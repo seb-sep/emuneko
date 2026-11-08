@@ -243,6 +243,11 @@ out to `Y`/`O` on either side of them (`C`/`V` too, as on the GBA).
 
 Bindings can be changed in the config file; see [Configuration](#configuration).
 
+To debug a lost or stuck button, `EMUNEKO_INPUT_LOG=/tmp/input.log emuneko
+...` logs every read from the terminal (the raw bytes and the key events
+decoded from them) and every change in the pad the game sees, with times
+and frame numbers.
+
 ## Configuration
 
 Settings are read from `~/.emuneko/config.toml` (or `--config PATH`). With no
