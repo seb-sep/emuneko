@@ -1,6 +1,7 @@
 //! Finding out what a ROM file is: which console (from the extension, the
 //! header, or the caller), and its bytes, including from inside a `.zip` (the first
-//! `.nes`/`.gba` entry). Zip support is a small reader for the common case
+//! `.nes`/`.gba`/`.sfc`/`.smc` entry). SNES ROMs lose any 512-byte copier
+//! header here, so cores and the library only ever see the bare image. Zip support is a small reader for the common case
 //! (stored or deflated entries, no ZIP64, no encryption) on top of `flate2`.
 
 use std::io::Read;
@@ -10,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::cores::gba::GbaButton;
 use crate::cores::nes::NesButton;
+use crate::cores::snes::SnesButton;
 use crate::named::{Named, named_enum};
 use crate::pad::PadButton;
 
@@ -22,15 +24,18 @@ named_enum! {
         Nes = "nes",
         /// Game Boy Advance (.gba).
         Gba = "gba",
+        /// Super Nintendo / Super Famicom (.sfc, .smc).
+        Snes = "snes",
     }
 }
 
 impl Console {
-    /// Short display name: `NES`, `GBA`.
+    /// Short display name: `NES`, `GBA`, `SNES`.
     pub fn label(self) -> &'static str {
         match self {
             Console::Nes => "NES",
             Console::Gba => "GBA",
+            Console::Snes => "SNES",
         }
     }
 
@@ -41,7 +46,10 @@ impl Console {
 
     /// The extension a ROM for this console gets in the library.
     pub fn extension(self) -> &'static str {
-        self.name()
+        match self {
+            Console::Nes | Console::Gba => self.name(),
+            Console::Snes => "sfc",
+        }
     }
 
     /// The console a file name's extension belongs to.
@@ -50,6 +58,7 @@ impl Console {
         match ext.as_str() {
             "nes" => Some(Console::Nes),
             "gba" | "agb" => Some(Console::Gba),
+            "sfc" | "smc" => Some(Console::Snes),
             _ => None,
         }
     }
@@ -59,6 +68,7 @@ impl Console {
         match self {
             Console::Nes => f.with::<NesButton>(self),
             Console::Gba => f.with::<GbaButton>(self),
+            Console::Snes => f.with::<SnesButton>(self),
         }
     }
 }
@@ -100,7 +110,7 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         name,
         data,
         force,
-        " (or pass --console nes|gba)",
+        " (or pass --console nes|gba|snes)",
         false,
     )?;
     if !rom.from_zip {
@@ -166,7 +176,8 @@ fn identify(
                 match force {
                     Some(Console::Nes) => ".nes",
                     Some(Console::Gba) => ".gba",
-                    None => ".nes or .gba",
+                    Some(Console::Snes) => ".sfc or .smc",
+                    None => ".nes, .gba, .sfc or .smc",
                 },
                 if names.is_empty() {
                     "none".into()
@@ -178,9 +189,10 @@ fn identify(
         let console = force
             .or(Console::from_file_name(&entry.name))
             .expect("picked");
-        let rom = zip
+        let mut rom = zip
             .extract(entry)
             .with_context(|| format!("extracting {} from {label}", entry.name))?;
+        strip_copier_header(console, &mut rom);
         return Ok(Identified {
             rom: Rom {
                 console,
@@ -195,8 +207,13 @@ fn identify(
         .or(Console::from_file_name(&name))
         .or_else(|| sniff.then(|| Console::sniff(&data)).flatten());
     let Some(console) = found else {
-        bail!("can't tell which console {label} is for: expected a .nes, .gba or .zip file{hint}");
+        bail!(
+            "can't tell which console {label} is for: \
+             expected a .nes, .gba, .sfc, .smc or .zip file{hint}"
+        );
     };
+    let mut data = data;
+    strip_copier_header(console, &mut data);
     Ok(Identified {
         rom: Rom {
             console,
@@ -206,6 +223,15 @@ fn identify(
         },
         from_zip: false,
     })
+}
+
+/// Drop the 512-byte header old SNES copiers (Super Magicom, Super Wild
+/// Card, ...) put in front of the ROM. Real images are a multiple of 1 KiB
+/// (in practice of 32 KiB), so 512 left over is the header.
+fn strip_copier_header(console: Console, data: &mut Vec<u8>) {
+    if console == Console::Snes && data.len() % 1024 == 512 {
+        data.drain(..512);
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -383,8 +409,34 @@ mod tests {
         assert_eq!(Console::from_file_name("a.nes"), Some(Console::Nes));
         assert_eq!(Console::from_file_name("A.GBA"), Some(Console::Gba));
         assert_eq!(Console::from_file_name("x.agb"), Some(Console::Gba));
+        assert_eq!(Console::from_file_name("x.sfc"), Some(Console::Snes));
+        assert_eq!(Console::from_file_name("x.SMC"), Some(Console::Snes));
         assert_eq!(Console::from_file_name("x.bin"), None);
         assert_eq!(Console::from_file_name("gba"), None);
+    }
+
+    #[test]
+    fn snes_copier_header_is_stripped() {
+        let bare: Vec<u8> = (0..0x8000u32).map(|i| (i % 253) as u8).collect();
+        let mut headered = vec![0u8; 512];
+        headered.extend(&bare);
+        let rom = from_bytes("g.smc", headered.clone(), None).unwrap();
+        assert_eq!((rom.console, rom.data.len()), (Console::Snes, 0x8000));
+        assert_eq!(rom.data, bare);
+        assert_eq!(from_bytes("g.sfc", bare.clone(), None).unwrap().data, bare);
+        // Inside a zip too.
+        let z = make_zip(&[("Game.smc", &headered, true)]);
+        assert_eq!(from_bytes("g.zip", z, None).unwrap().data, bare);
+        // Other consoles' ROMs are left alone.
+        assert_eq!(
+            from_bytes("g.nes", headered.clone(), None)
+                .unwrap()
+                .data
+                .len(),
+            0x8200
+        );
+        assert_eq!(Console::Snes.extension(), "sfc");
+        assert_eq!(Console::Snes.dir_name(), "snes");
     }
 
     #[test]
@@ -425,7 +477,7 @@ mod tests {
     fn errors_are_clear() {
         let e = |p: &Path, f| format!("{:#}", load(p, f).err().unwrap());
         let p = tmp("none.zip", &make_zip(&[("a.txt", b"x", false)]));
-        assert!(e(&p, None).contains("no .nes or .gba ROM inside (entries: a.txt)"));
+        assert!(e(&p, None).contains("no .nes, .gba, .sfc or .smc ROM inside (entries: a.txt)"));
         let p = tmp("bad.zip", b"not a zip at all, just some bytes here");
         assert!(e(&p, None).contains("not a zip file"));
         let p = tmp("game.bin", b"x");

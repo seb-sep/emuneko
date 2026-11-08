@@ -23,6 +23,26 @@ pub struct Options {
     pub bios: Option<PathBuf>,
 }
 
+impl Options {
+    /// Refuse settings that don't apply to `rom`'s console.
+    fn check(&self, rom: &Rom) -> Result<()> {
+        let name = &rom.name;
+        let label = rom.console.label();
+        let a = if rom.console == Console::Nes {
+            "an"
+        } else {
+            "a"
+        };
+        if self.bios.is_some() && rom.console != Console::Gba {
+            bail!("a BIOS only applies to GBA games, and {name} is {a} {label} ROM");
+        }
+        if self.ntsc && rom.console != Console::Nes {
+            bail!("the NTSC filter only applies to NES games, and {name} is {a} {label} ROM");
+        }
+        Ok(())
+    }
+}
+
 /// Code generic over [`Core`], run with whichever core [`open`] picks.
 pub trait WithCore {
     type Output;
@@ -32,25 +52,11 @@ pub trait WithCore {
 /// Load `rom` into its console's core, with `battery` as its save, and
 /// run `f` with it. Errors if this build left that console's core out.
 pub fn open<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<F::Output> {
+    opts.check(&rom)?;
     match rom.console {
-        Console::Nes => {
-            if opts.bios.is_some() {
-                bail!(
-                    "a BIOS only applies to GBA games, and {} is an NES ROM",
-                    rom.name
-                );
-            }
-            nes(rom, battery, opts, f)
-        }
-        Console::Gba => {
-            if opts.ntsc {
-                bail!(
-                    "the NTSC filter only applies to NES games, and {} is a GBA ROM",
-                    rom.name
-                );
-            }
-            gba(rom, battery, opts, f)
-        }
+        Console::Nes => nes(rom, battery, opts, f),
+        Console::Gba => gba(rom, battery, opts, f),
+        Console::Snes => snes(rom, battery, opts, f),
     }
 }
 
@@ -69,6 +75,14 @@ fn gba<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<
     f.with(core)
 }
 
+#[cfg(feature = "snes")]
+fn snes<F: WithCore>(rom: Rom, battery: Battery, _: &Options, f: F) -> Result<F::Output> {
+    let name = rom.name;
+    let core = super::snes::SnesCore::load(rom.data, battery)
+        .map_err(|e| e.context(format!("loading SNES ROM {name}")))?;
+    f.with(core)
+}
+
 #[cfg(not(feature = "nes"))]
 fn nes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
     left_out(&rom, "nes")
@@ -79,7 +93,12 @@ fn gba<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output
     left_out(&rom, "gba")
 }
 
-#[cfg(not(all(feature = "nes", feature = "gba")))]
+#[cfg(not(feature = "snes"))]
+fn snes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
+    left_out(&rom, "snes")
+}
+
+#[cfg(not(all(feature = "nes", feature = "gba", feature = "snes")))]
 fn left_out<T>(rom: &Rom, feature: &str) -> Result<T> {
     bail!(
         "{} is a{} {} ROM, but this emuneko was built without {} support \
@@ -96,6 +115,7 @@ pub fn supported(console: Console) -> bool {
     match console {
         Console::Nes => cfg!(feature = "nes"),
         Console::Gba => cfg!(feature = "gba"),
+        Console::Snes => cfg!(feature = "snes"),
     }
 }
 
@@ -148,6 +168,17 @@ mod tests {
             Size,
         );
         assert!(format!("{:#}", e.unwrap_err()).contains("NTSC filter only applies to NES"));
+        let e = open(
+            rom(Console::Snes, vec![]),
+            Battery::open(Detached).unwrap(),
+            &bios,
+            Size,
+        );
+        let e = format!("{:#}", e.unwrap_err());
+        assert!(
+            e.contains("BIOS only applies to GBA") && e.contains("a SNES ROM"),
+            "{e}"
+        );
     }
 
     #[cfg(feature = "nes")]
@@ -176,5 +207,21 @@ mod tests {
         );
         let e = format!("{:#}", e.err().unwrap());
         assert!(e.contains("built without GBA support"), "{e}");
+    }
+
+    #[cfg(not(feature = "snes"))]
+    #[test]
+    fn left_out_snes() {
+        let e = open(
+            rom(Console::Snes, vec![]),
+            Battery::open(Detached).unwrap(),
+            &Options::default(),
+            Size,
+        );
+        let e = format!("{:#}", e.err().unwrap());
+        assert!(
+            e.contains("a SNES ROM, but this emuneko was built without SNES support"),
+            "{e}"
+        );
     }
 }

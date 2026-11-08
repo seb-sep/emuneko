@@ -25,7 +25,9 @@ there). This crate is a member of the repo's workspace, so it shares the root
 `Cargo.lock` and `target/`.
 
 Like the terminal app, it has a `nes` and a `gba` feature, both on by
-default. A NES-only build needs no C toolchain:
+default. There's no SNES in the browser: the terminal app's `snes` feature
+(Snes9x, C++) is native only and not enabled here, so a `.sfc` file gets a
+"built without SNES support" error (its touch pad is ready, though). A NES-only build needs no C toolchain:
 `cargo build -p emuneko-web --release --target wasm32-unknown-unknown
 --no-default-features --features nes` (then the `wasm-bindgen` step of
 `build.sh`).
@@ -48,8 +50,8 @@ names consoles is the touch pad, which is designed for each.
   `ShiftLeft` is `shift`, `NumpadEnter` is `kpenter`).
 - `src/touch.rs`: the on-screen pad, designed per console: `layout(console)`
   is a hand-written `Layout` for each (its controls, their order and labels,
-  and the CSS class whose grid places them: `.pad.nes`, `.pad.gba` in
-  `index.html`). The match is exhaustive, so a new console needs a pad to
+  and the CSS class whose grid places them: `.pad.nes`, `.pad.gba`,
+  `.pad.snes` in `index.html`). The match is exhaustive, so a new console needs a pad to
   build, and a test checks each pad has every button of its console exactly
   once. The pad is rebuilt on every load.
 - `src/audio.rs`: cores are asked for samples at the AudioContext's rate;

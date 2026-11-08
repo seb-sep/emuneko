@@ -117,15 +117,19 @@ impl HalfBlock {
         self.fitted = Some(key);
 
         // A cell is roughly twice as tall as it is wide, so 1 cell = 1x2 square
-        // pixels. Fit the source into cols x (rows * 2) pixels, preserving aspect.
+        // pixels. Fit the source into cols x (rows * 2) pixels, preserving
+        // aspect (of the square-pixel picture: hi-res frames come out half
+        // as wide, their pixel pairs averaged).
+        let (sx, sy) = super::stretch(src_w, src_h);
+        let (disp_w, disp_h) = (src_w * sx, src_h * sy);
         let max_w = cols.max(1) as f64;
         let max_h = (rows.max(1) * 2) as f64;
-        let mut scale = (max_w / src_w as f64).min(max_h / src_h as f64);
+        let mut scale = (max_w / disp_w as f64).min(max_h / disp_h as f64);
         if self.integer_scale && scale >= 1.0 {
             scale = scale.floor();
         }
-        let out_w = ((src_w as f64 * scale).floor() as usize).clamp(1, cols.max(1));
-        let mut out_h = ((src_h as f64 * scale).floor() as usize).clamp(2, rows.max(1) * 2);
+        let out_w = ((disp_w as f64 * scale).floor() as usize).clamp(1, cols.max(1));
+        let mut out_h = ((disp_h as f64 * scale).floor() as usize).clamp(2, rows.max(1) * 2);
         out_h &= !1; // whole cells only
 
         self.out_w = out_w;
@@ -273,5 +277,37 @@ impl Renderer for HalfBlock {
             "halfblock {}/{} cells",
             self.last.cells_changed, self.last.cells_total
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(w: usize, h: usize, px: impl Fn(usize) -> [u8; 4]) -> Vec<u8> {
+        (0..w * h).flat_map(px).collect()
+    }
+
+    #[test]
+    fn hires_frames_keep_their_aspect() {
+        let mut hb = HalfBlock::new(true);
+        hb.set_area(256, 112);
+        let lo = frame(256, 224, |_| [0, 0, 0, 255]);
+        hb.render(&Frame::packed(&lo, 256, 224).unwrap(), true);
+        assert_eq!(hb.image_cells(), (256, 112));
+        // 512 wide: the same picture, each output pixel averaging two.
+        let hi = frame(512, 224, |i| {
+            if i % 2 == 0 {
+                [200, 0, 0, 255]
+            } else {
+                [0, 0, 100, 255]
+            }
+        });
+        hb.render(&Frame::packed(&hi, 512, 224).unwrap(), true);
+        assert_eq!(hb.image_cells(), (256, 112));
+        assert_eq!(hb.scaled[0], [100, 0, 50]);
+        let tall = frame(256, 448, |_| [0, 0, 0, 255]);
+        hb.render(&Frame::packed(&tall, 256, 448).unwrap(), true);
+        assert_eq!(hb.image_cells(), (256, 112));
     }
 }

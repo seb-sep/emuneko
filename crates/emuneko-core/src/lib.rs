@@ -3,8 +3,8 @@
 //! - [`cores`]: the [`Core`](cores::Core) trait (one frame in: a
 //!   [`PadState`](pad::PadState); one frame out: an RGBA8
 //!   [`Frame`](cores::Frame) and f32 [`Samples`](cores::Samples)), and the
-//!   NES (tetanes, `nes` feature) and GBA (mGBA, `gba` feature) cores
-//!   behind it, and [`open`](cores::open), which picks one for a ROM.
+//!   NES (tetanes, `nes` feature), GBA (mGBA, `gba` feature) and SNES
+//!   (Snes9x, `snes` feature, native only) cores behind it, and [`open`](cores::open), which picks one for a ROM.
 //! - [`pad`]: per-console button enums and the per-frame button set.
 //! - [`saves`]: battery saves, through a [`SaveStore`](saves::SaveStore)
 //!   the frontend chooses (a file, browser storage, nothing).
@@ -16,8 +16,8 @@
 //!
 //! The terminal frontend (the `emuneko` binary) and the browser frontend
 //! (`web/`) are both built on this crate. It builds for
-//! `wasm32-unknown-unknown` too; see `web/README.md` for what GBA needs
-//! there.
+//! `wasm32-unknown-unknown` too (without `snes`); see `web/README.md` for
+//! what GBA needs there.
 
 pub mod cores;
 pub mod named;

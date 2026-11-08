@@ -1,3 +1,6 @@
 [submodule "crates/mgba-sys/mgba"]
 	path = crates/mgba-sys/mgba
 	url = https://github.com/mgba-emu/mgba.git
+[submodule "crates/snes9x-sys/snes9x"]
+	path = crates/snes9x-sys/snes9x
+	url = https://github.com/snes9xgit/snes9x.git

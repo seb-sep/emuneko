@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channels {
     Mono,
-    #[cfg_attr(not(feature = "gba"), allow(dead_code))] // only GBA is stereo
+    #[cfg_attr(not(any(feature = "gba", feature = "snes")), allow(dead_code))] // GBA and SNES
     Stereo,
 }
 

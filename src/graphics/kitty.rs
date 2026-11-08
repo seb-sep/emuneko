@@ -406,13 +406,22 @@ impl KittyGfx {
         self.prev = None;
     }
 
-    /// Copy the frame into `cur` as tightly packed RGB (kitty's `f=24`).
-    fn pack_rgb(&mut self, frame: &Frame<'_>) {
+    /// Copy the frame into `cur` as tightly packed RGB (kitty's `f=24`),
+    /// each pixel repeated `sx` times across and each row `sy` times, for
+    /// square pixels (see [`super::stretch`]).
+    fn pack_rgb(&mut self, frame: &Frame<'_>, (sx, sy): (usize, usize)) {
         self.cur.clear();
-        self.cur.reserve(frame.width() * frame.height() * 3);
+        let row_bytes = frame.width() * sx * 3;
+        self.cur.reserve(row_bytes * frame.height() * sy);
         for y in 0..frame.height() {
+            let start = self.cur.len();
             for px in frame.row(y).chunks_exact(BYTES_PER_PIXEL) {
-                self.cur.extend_from_slice(&px[..3]);
+                for _ in 0..sx {
+                    self.cur.extend_from_slice(&px[..3]);
+                }
+            }
+            for _ in 1..sy {
+                self.cur.extend_from_within(start..start + row_bytes);
             }
         }
     }
@@ -505,8 +514,9 @@ impl Renderer for KittyGfx {
 
     fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_> {
         self.out.clear();
-        self.fit(frame.width(), frame.height());
-        self.pack_rgb(frame);
+        let (sx, sy) = super::stretch(frame.width(), frame.height());
+        self.fit(frame.width() * sx, frame.height() * sy);
+        self.pack_rgb(frame, (sx, sy));
         if !full && self.prev.as_deref() == Some(&self.cur[..]) {
             self.skipped += 1;
             self.last_sent = false;
@@ -637,6 +647,33 @@ mod tests {
         assert!(k.render(&src, false).bytes.is_empty());
         // Forced: sent again.
         assert!(!k.render(&src, true).bytes.is_empty());
+    }
+
+    #[test]
+    fn hires_frames_get_square_pixels() {
+        let mut k = KittyGfx::offline(false, Some(1), (10, 20));
+        k.set_area(200, 50);
+        // 512x224, columns alternating red and blue.
+        let px: Vec<u8> = (0..512 * 224)
+            .flat_map(|i| {
+                if i % 2 == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                }
+            })
+            .collect();
+        let f = Frame::packed(&px, 512, 224).unwrap();
+        k.render(&f, true);
+        assert_eq!(k.pixel_size(), (512, 448), "rows doubled");
+        let lo = Frame::packed(&px[..256 * 224 * 4], 256, 224).unwrap();
+        k.render(&lo, true);
+        assert_eq!(k.pixel_size(), (256, 224));
+        let tall = Frame::packed(&px[..256 * 448 * 4], 256, 448).unwrap();
+        k.render(&tall, true);
+        assert_eq!(k.pixel_size(), (512, 448), "columns doubled");
+        let prev = k.prev.as_ref().unwrap();
+        assert_eq!(&prev[..12], &[255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255]);
     }
 
     #[test]
