@@ -18,3 +18,6 @@
 )]
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+
+/// The Snes9x version built, e.g. "1.63" (from `snes9x/snes9x.h`).
+pub const VERSION: &str = env!("EMUNEKO_SNES9X_VERSION");

@@ -107,6 +107,7 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 │   ├── state.rs       sync.json: the base, nested by console and game, stamped with the remote
 │   └── memory.rs      in-memory Files and Remote, and two-machine tests
 ├── rom.rs             Console, console detection (extension / header), .zip reader, .sav path
+├── snapshot.rs        .ens snapshot files: header (console, emulator, ROM) + the core's state
 └── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm (plus its browser glue); `mgba/` is the submodule
 crates/snes9x-sys/     Snes9x's core + libretro frontend built with cc (static) + bindgen, native only; `snes9x/` is the submodule
@@ -114,7 +115,7 @@ src/                   the terminal app
 ├── main.rs            CLI, run loop and --dump, generic over any Core
 ├── cli.rs             `emuneko config validate|show|guide|init|edit`
 ├── named.rs           clap parser for Named enums
-├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list
+├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list, snapshots
 ├── term.rs            raw mode, alternate screen, window size, startup probe
 ├── config/
 │   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
@@ -219,7 +220,7 @@ Physical keys are tracked rather than buttons, so holding Right + D and
 releasing one keeps the D-pad held. Focus-change reporting is enabled, and
 losing focus clears all held keys (release events for keys let go in another
 window never arrive). Hotkeys (`q`/Esc/Ctrl-C quit, `p` pause, `r` reset, Tab
-status line) never reach the pad. The status line shows the held buttons.
+status line, `t` snapshot) never reach the pad. The status line shows the held buttons.
 
 | Button | NES and GBA | SNES |
 |---|---|---|
@@ -239,7 +240,7 @@ them: `U`/`I` above `J`/`K` (B/A) on the right hand, and `C`/`V` continuing the
 above B and A (the face buttons' shape on the controller), and moves L and R
 out to `Y`/`O` on either side of them (`C`/`V` too, as on the GBA).
 
-`P` pause · `R` reset · `Tab` toggle stats line · `Q` / `Esc` / `Ctrl-C` quit
+`P` pause · `R` reset · `Tab` toggle stats line · `T` take a snapshot ([Snapshots](#snapshots)) · `Q` / `Esc` / `Ctrl-C` quit
 
 Bindings can be changed in the config file; see [Configuration](#configuration).
 
@@ -346,8 +347,12 @@ the file's sections match the documented ones.
 emuneko load "path/to/Some Game (USA).zip" game.nes   # add to the library
 emuneko load -n "Super Mario Bros. 3" smb3.nes       # ...with a name of your own
 emuneko list                                          # or `ls`
+emuneko list gba                                      # one console's games
+emuneko list "mario world"                            # matching games, with snapshots
 emuneko tidy -n                                       # what tidy would rename
 emuneko play "some game"                              # play it, with its save
+emuneko play "some game" -s                           # ...from its latest snapshot
+emuneko play "some game" -s 2026-11-07T15             # ...from a given one
 emuneko path/to/game.gba                              # play a file detached
 ```
 
@@ -365,7 +370,9 @@ save, and `game.toml`:
 ├── gba/Mega Man Zero (USA, Europe)/
 │   ├── rom.gba
 │   ├── save.sav
-│   └── game.toml          CRC32 and size, where it came from
+│   ├── game.toml          CRC32 and size, where it came from
+│   └── snapshots/
+│       └── 2026-11-07T15-04-05Z.ens
 └── nes/Mega Man 2 (USA)/
     ├── rom.nes
     └── game.toml
@@ -389,8 +396,12 @@ its folder.
   `Mega Man 2 (USA)`, not `Mega Man Zero 2`), then names containing every
   word. If that's still several games, it lists them; `--console` narrows
   the search. All the play options below work with it.
-- **`emuneko list`** (`ls`) prints console, name and save (size and age).
-  It only reads: folders not on the fixed names are marked `(untidy)`.
+- **`emuneko list`** (`ls`) prints console, name, save (size and age) and
+  how many snapshots. `emuneko list CONSOLE` (`nes`, `gba`, `snes`) lists
+  one console's games; `emuneko list NAME` lists the games NAME matches (by
+  the same rules as `play`, so all of them when it's several), each with its
+  snapshots. It only reads: folders not on the fixed names are marked
+  `(untidy)`.
 - The library is just folders: one added by hand (a ROM named after its
   folder, or the only ROM in it) is found without `game.toml`, and played
   with the `.sav` beside its ROM. Reading the library never changes it.
@@ -400,6 +411,38 @@ its folder.
   `save.sav`, and `game.toml` loses the old fields. Nothing is overwritten
   (a folder that already has a `save.sav` keeps it). `emuneko tidy -n`
   (`--dry-run`) shows what it would do.
+
+### Snapshots
+
+A snapshot is the whole console at one moment (memory, CPU, video, sound,
+and the cartridge's save memory), as its emulator serializes it. The
+`snapshot` key (`t` by default; `[commands] snapshot` in the config) takes
+one while playing a library game, into the game's `snapshots/` folder,
+named after the UTC time (`2026-11-07T15-04-05Z.ens`; `-2`, `-3`... for
+more in the same second). The status line says so for a few seconds. Detached
+games have nowhere to keep one, so the key just says that.
+
+`emuneko play NAME -s` (`--snapshot`) starts from the latest instead of
+booting; `-s TIME` from the one with that time, or the only one whose time
+starts that way (`-s 2026-11-07T15`; `:` works for `-`). `emuneko play -s NAME`
+works too. `emuneko list NAME` shows a game's snapshots. Nothing is
+snapshotted automatically, not even the game you're leaving when you load
+one: taking one is always up to you.
+
+Restoring brings the cartridge's save memory back to what it was too, and
+the battery save follows it (on the GBA right away, on the NES and SNES once
+it settles, as when the game saves). So loading an old snapshot and playing on overwrites `save.sav` with
+that older save. Take a snapshot first if you might want the current one back.
+
+`.ens` files are emuneko's: a small header (console, emulator and version,
+the ROM's CRC32 and size, when it was taken), then the emulator's own state,
+unchanged and uncompressed (tetanes deflates its own; mGBA's and Snes9x's
+are raw). A file that isn't a snapshot, or is for another console, ROM or
+emulator, is refused before the emulator sees it; each emulator then
+checks its own version and contents, and a state it can't load is an error
+that leaves nothing changed. Snapshots from an older version of an emulator
+usually load; from a newer one, they may not. `emuneko sync` syncs them
+with the rest of the game's folder.
 
 ### Detached play
 

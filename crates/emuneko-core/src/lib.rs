@@ -8,6 +8,8 @@
 //! - [`pad`]: per-console button enums and the per-frame button set.
 //! - [`saves`]: battery saves, through a [`SaveStore`](saves::SaveStore)
 //!   the frontend chooses (a file, browser storage, nothing).
+//! - [`snapshot`]: snapshot files (`.ens`): a core's whole state behind
+//!   a header saying which console, game and emulator it's for.
 //! - [`rom`]: which console a ROM (or a zip holding one) is for.
 //! - [`sync`]: keeping the library in step with a bucket (R2/S3), through
 //!   [`Files`](sync::Files) and [`Remote`](sync::Remote) the frontend
@@ -24,4 +26,5 @@ pub mod named;
 pub mod pad;
 pub mod rom;
 pub mod saves;
+pub mod snapshot;
 pub mod sync;

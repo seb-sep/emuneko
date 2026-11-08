@@ -38,6 +38,8 @@ const WIDTH: usize = 256;
 const HEIGHT: usize = 240;
 /// NTSC NES frame rate.
 const FPS: f64 = 60.0988;
+/// tetanes-core's version (kept in step with Cargo.lock by a test).
+const TETANES_VERSION: &str = "0.17.0";
 const _: () = assert!(tetanes_core::video::Frame::SIZE == WIDTH * HEIGHT * 4);
 
 /// An NES running in tetanes.
@@ -184,6 +186,31 @@ impl Core for TetanesCore {
         self.deck.reset(ResetKind::Soft);
     }
 
+    fn emulator(&self) -> String {
+        format!("tetanes {TETANES_VERSION}")
+    }
+
+    fn snapshot(&mut self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.deck
+            .save_state(&mut out)
+            .context("tetanes couldn't save the state")?;
+        Ok(out)
+    }
+
+    /// tetanes checks its header and version, decodes into a fresh console
+    /// and refuses another cartridge's state before replacing anything.
+    fn restore(&mut self, state: &[u8]) -> Result<()> {
+        self.deck
+            .load_state(state)
+            .map_err(|e| anyhow::anyhow!("tetanes refused the snapshot: {e}"))?;
+        // Keep this session's audio settings, whatever the state carried.
+        self.apu_rate = 0;
+        self.set_audio(self.rate);
+        self.audio.clear();
+        Ok(())
+    }
+
     fn save(&self) -> Option<SaveInfo> {
         let s = self.save.as_ref()?;
         Some(SaveInfo::of(
@@ -247,6 +274,62 @@ mod tests {
         let mut core = boot(&rom, &store);
         frames(&mut core, SETTLE_FRAMES + 3);
         assert_eq!(counter(&store), Some((2, 0xA5, 0x2000)));
+    }
+
+    #[test]
+    fn snapshots_restore_the_console_and_its_battery_ram() {
+        let rom = counter_rom(true);
+        let store = MemStore::default();
+        let mut core = boot(&rom, &store);
+        frames(&mut core, SETTLE_FRAMES + 2);
+        assert_eq!(counter(&store), Some((1, 0xA5, 0x2000)));
+        let snap = core.snapshot().unwrap();
+        drop(core);
+        // Booted again, the counter moves on; the snapshot takes it back.
+        let mut core = boot(&rom, &store);
+        frames(&mut core, SETTLE_FRAMES + 2);
+        assert_eq!(counter(&store), Some((2, 0xA5, 0x2000)));
+        core.restore(&snap).unwrap();
+        frames(&mut core, SETTLE_FRAMES + 2);
+        assert_eq!(counter(&store), Some((1, 0xA5, 0x2000)));
+    }
+
+    #[test]
+    fn bad_snapshots_are_refused_without_touching_the_game() {
+        let rom = counter_rom(true);
+        let store = MemStore::default();
+        let mut core = boot(&rom, &store);
+        frames(&mut core, 3);
+        let good = core.snapshot().unwrap();
+        let look = |c: &mut TetanesCore| (c.deck.sram().to_vec(), c.frame().row(100).to_vec());
+        let before = look(&mut core);
+        let mut other_rom = counter_rom(true);
+        other_rom[16 + 0x100] = 0x00; // a different PRG
+        let other = boot(&other_rom, &MemStore::default()).snapshot().unwrap();
+        for (what, state) in [
+            ("empty", &[][..]),
+            ("truncated", &good[..good.len() / 2]),
+            ("garbage", &vec![0x5a; good.len()][..]),
+            ("another game", &other[..]),
+        ] {
+            let err = core.restore(state).expect_err(what).to_string();
+            assert!(err.contains("refused"), "{what}: {err}");
+            assert!(look(&mut core) == before, "{what}: game changed");
+        }
+        frames(&mut core, 1);
+    }
+
+    #[test]
+    fn version_matches_cargo_lock() {
+        let lock = include_str!("../../../../../Cargo.lock");
+        let entry = lock
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"tetanes-core\""))
+            .expect("tetanes-core in Cargo.lock");
+        assert!(
+            entry.contains(&format!("version = \"{TETANES_VERSION}\"")),
+            "update TETANES_VERSION: {entry}"
+        );
     }
 
     #[test]

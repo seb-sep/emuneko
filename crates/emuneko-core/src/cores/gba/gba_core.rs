@@ -492,6 +492,22 @@ impl Core for GbaCore {
         self.sync_audio_rate();
     }
 
+    fn emulator(&self) -> String {
+        format!("mGBA {}", m::VERSION)
+    }
+
+    /// With the save memory and the cartridge clock; no screenshot (that
+    /// would make it a PNG) and no cheats.
+    fn snapshot(&mut self) -> Result<Vec<u8>> {
+        self.save_state(m::SAVESTATE_SAVEDATA | m::SAVESTATE_RTC)
+    }
+
+    fn restore(&mut self, state: &[u8]) -> Result<()> {
+        self.load_state(state, m::SAVESTATE_SAVEDATA | m::SAVESTATE_RTC)?;
+        self.sync_audio_rate();
+        Ok(())
+    }
+
     fn save(&self) -> Option<SaveInfo> {
         let kind = format!(
             "{} ({})",

@@ -518,6 +518,31 @@ fn bad_states_are_refused_without_touching_the_game() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Through the `Core` trait: a snapshot taken, the game moved on, and
+/// restored, gives back the same console.
+#[test]
+fn core_snapshots_round_trip() {
+    use crate::cores::Core;
+    let d = tmpdir("snapshot");
+    let mut core = Rom::Sram.boot(&d.join("game.sav"));
+    run(&mut core);
+    frames(&mut core, SETTLE);
+    assert!(
+        core.emulator().starts_with("mGBA 0."),
+        "{}",
+        core.emulator()
+    );
+    let before = core.save_state(0).unwrap();
+    let snap = core.snapshot().unwrap();
+    frames(&mut core, 30);
+    assert_ne!(core.save_state(0).unwrap(), before);
+    core.restore(&snap).unwrap();
+    assert_eq!(core.save_state(0).unwrap(), before);
+    assert!(core.restore(&snap[..10]).is_err());
+    drop(core);
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn rtc_trailer_is_written_and_read_back() {
     let d = tmpdir("rtc");

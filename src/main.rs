@@ -32,6 +32,9 @@ use crate::input::keys::{Edge, KeyboardProtocol, TermEvent};
 use crate::input::{Command, InputState};
 use emuneko_core::pad::{PadButton, PadState};
 
+/// How long a status-line notice (a snapshot taken, say) stays up.
+const NOTICE_FOR: Duration = Duration::from_secs(3);
+
 /// Sample rate for `--dump-wav`.
 const DUMP_RATE: u32 = 48_000;
 
@@ -84,13 +87,29 @@ enum Sub {
     /// name: every word must appear in it, ignoring case and punctuation.
     Play {
         #[arg(value_name = "NAME")]
-        name: String,
+        name: Option<String>,
+        /// Start from a snapshot instead of booting: `latest` (the default
+        /// with a bare -s) or its time as `emuneko list NAME` shows it, or
+        /// enough of the start of that time to pick one. Snapshots are taken
+        /// while playing with the `snapshot` key (t by default).
+        #[arg(short, long, value_name = "TIME", num_args = 0..=1,
+              default_missing_value = "latest")]
+        snapshot: Option<String>,
         #[command(flatten)]
         args: Args,
     },
-    /// List the games in the library and their saves.
+    /// List the games in the library and their saves: all of them, one
+    /// console's (`emuneko list gba`), or the games matching a name, with
+    /// their snapshots (`emuneko list "mario world"`).
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// A console (nes, gba, snes), or (part of) a game's name.
+        #[arg(value_name = "CONSOLE|NAME")]
+        query: Option<String>,
+        /// Only look among this console's games.
+        #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
+        console: Option<rom::Console>,
+    },
     /// Rename the files in game folders added by hand, or from older
     /// versions, to the fixed names: the ROM to rom.<ext>, its .sav to
     /// save.sav. Never overwrites anything.
@@ -209,19 +228,29 @@ fn main() -> Result<ExitCode> {
                 .rom
                 .as_deref()
                 .expect("clap requires a ROM without a subcommand");
-            play(rom, cli.args.save.clone(), &cli.args).map(|()| ExitCode::SUCCESS)
+            play(rom, cli.args.save.clone(), &cli.args, None).map(|()| ExitCode::SUCCESS)
         }
-        Some(Sub::Play { name, args }) => {
+        Some(Sub::Play {
+            name,
+            snapshot,
+            args,
+        }) => {
+            let (name, snapshot) = play_target(name, snapshot)?;
             let game = library::Library::open()?.lookup(&name, args.console)?;
+            let restore = snapshot.map(|w| game.find_snapshot(&w)).transpose()?;
             let save = args.save.clone().unwrap_or_else(|| game.save());
-            play(&game.rom, Some(save), &args).map(|()| ExitCode::SUCCESS)
+            let lib = InLibrary {
+                snapshots: game.snapshot_dir(),
+                restore,
+            };
+            play(&game.rom, Some(save), &args, Some(lib)).map(|()| ExitCode::SUCCESS)
         }
         Some(Sub::Load {
             roms,
             console,
             name,
         }) => load(&roms, console, name.as_deref()),
-        Some(Sub::List) => list(),
+        Some(Sub::List { query, console }) => list(query.as_deref(), console),
         Some(Sub::Tidy { dry_run }) => tidy(dry_run),
         Some(Sub::Sync(cmd)) => sync::run(cmd),
         Some(Sub::Config(mut cmd)) => match cmd.action.take() {
@@ -245,11 +274,46 @@ fn main() -> Result<ExitCode> {
     }
 }
 
+/// `emuneko play [NAME] [-s [TIME]]`: the game and the snapshot. A bare
+/// `-s` before the name takes the name as its value (`play -s "mario"`),
+/// so a value that can't be a time is the name, and the snapshot `latest`.
+fn play_target(name: Option<String>, snapshot: Option<String>) -> Result<(String, Option<String>)> {
+    match (name, snapshot) {
+        (Some(n), s) => Ok((n, s)),
+        (None, Some(s)) if s != "latest" && !s.starts_with(|c: char| c.is_ascii_digit()) => {
+            Ok((s, Some("latest".into())))
+        }
+        (None, _) => anyhow::bail!("name the game to play (see `emuneko list`)"),
+    }
+}
+
+/// A library game being played: where its snapshots go, and the one to
+/// start from.
+struct InLibrary {
+    snapshots: PathBuf,
+    restore: Option<library::Snapshot>,
+}
+
+/// What taking and restoring snapshots needs to know about the game.
+struct SnapshotCtx {
+    console: rom::Console,
+    rom_crc32: u32,
+    rom_size: u64,
+    /// `None`: detached, so there's nowhere to keep snapshots.
+    lib: Option<InLibrary>,
+}
+
 /// Play the ROM at `path`, keeping its battery save in `save` (`None`: in
 /// memory only, gone on exit). Same for every core: the core only ever
 /// sees the Battery.
-fn play(path: &Path, save: Option<PathBuf>, args: &Args) -> Result<()> {
+fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>) -> Result<()> {
     let rom = rom::load(path, args.console)?;
+    let snap = SnapshotCtx {
+        console: rom.console,
+        rom_crc32: library::crc32(&rom.data),
+        rom_size: rom.data.len() as u64,
+        lib,
+    };
     let battery = match save {
         Some(p) => saves::Battery::open(saves::FileStore::new(p))?,
         None => saves::Battery::open(saves::Detached)?,
@@ -258,17 +322,71 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args) -> Result<()> {
         ntsc: args.ntsc,
         bios: args.bios.clone(),
     };
-    core_api::open(rom, battery, &opts, Start(args))
+    core_api::open(rom, battery, &opts, Start(args, snap))
 }
 
 /// [`start`], for whichever core the ROM needs.
-struct Start<'a>(&'a Args);
+struct Start<'a>(&'a Args, SnapshotCtx);
 
 impl core_api::WithCore for Start<'_> {
     type Output = ();
     fn with<C: Core + 'static>(self, mut core: C) -> Result<()> {
-        start(&mut core, self.0)
+        let Start(args, snap) = self;
+        let notice = match snap.lib.as_ref().and_then(|l| l.restore.as_ref()) {
+            Some(s) => {
+                restore_snapshot(&mut core, &snap, s)?;
+                Some(format!("restored snapshot {}", s.stamp))
+            }
+            None => None,
+        };
+        start(&mut core, args, &snap, notice)
     }
+}
+
+/// Load snapshot `s` into `core`, after checking it's for this console,
+/// game and emulator.
+fn restore_snapshot<C: Core>(
+    core: &mut C,
+    snap: &SnapshotCtx,
+    s: &library::Snapshot,
+) -> Result<()> {
+    let ctx = || format!("can't restore snapshot {}", s.path.display());
+    let data = std::fs::read(&s.path).with_context(ctx)?;
+    let (header, state) = emuneko_core::snapshot::decode(&data).with_context(ctx)?;
+    header
+        .check(
+            snap.console,
+            &core.emulator(),
+            snap.rom_crc32,
+            snap.rom_size,
+        )
+        .with_context(ctx)?;
+    core.restore(state).with_context(ctx)
+}
+
+/// Take a snapshot of `core` into the game's snapshots folder; its stamp.
+fn take_snapshot<C: Core>(core: &mut C, snap: &SnapshotCtx) -> Result<String> {
+    let lib = snap.lib.as_ref().context(
+        "snapshots are kept with library games; `emuneko load` this ROM and `emuneko play` it",
+    )?;
+    let state = core.snapshot()?;
+    let now = jiff::Timestamp::now();
+    let header = emuneko_core::snapshot::Header {
+        console: snap.console,
+        emulator: core.emulator(),
+        rom_crc32: snap.rom_crc32,
+        rom_size: snap.rom_size,
+        taken_ms: now.as_millisecond(),
+    };
+    std::fs::create_dir_all(&lib.snapshots)
+        .with_context(|| format!("creating {}", lib.snapshots.display()))?;
+    let path = library::new_snapshot_path(&lib.snapshots, now);
+    saves::file::write_atomic(&path, &emuneko_core::snapshot::encode(&header, &state))
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default())
 }
 
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
@@ -317,16 +435,33 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> 
     })
 }
 
-/// `emuneko list`: one line per game: console, name, save.
-fn list() -> Result<ExitCode> {
+/// `emuneko list [CONSOLE | NAME]`: one line per game: console, name,
+/// save, snapshots. With a name, the games it matches, each with its
+/// snapshots.
+fn list(query: Option<&str>, console: Option<rom::Console>) -> Result<ExitCode> {
     let lib = library::Library::open()?;
-    let games = lib.games()?;
+    let as_console = query.and_then(|q| {
+        <rom::Console as emuneko_core::named::Named>::ALL
+            .iter()
+            .copied()
+            .find(|c| q.eq_ignore_ascii_case(c.dir_name()) || q.eq_ignore_ascii_case(c.label()))
+    });
+    let (games, detail) = match (query, as_console) {
+        (Some(_), Some(c)) if console.is_none_or(|w| w == c) => (games_of(&lib, Some(c))?, false),
+        (Some(q), _) => {
+            let (searched, hits) = lib.matching(q, console)?;
+            if hits.is_empty() {
+                if searched == 0 {
+                    return list_empty(&lib, console);
+                }
+                anyhow::bail!("no game in the library matches {q:?} (see `emuneko list`)");
+            }
+            (hits, true)
+        }
+        (None, _) => (games_of(&lib, console)?, false),
+    };
     if games.is_empty() {
-        println!(
-            "No games in {} yet. Add one with `emuneko load <rom or zip>`.",
-            lib.root().display()
-        );
-        return Ok(ExitCode::SUCCESS);
+        return list_empty(&lib, console.or(as_console));
     }
     let width = games
         .iter()
@@ -338,26 +473,55 @@ fn list() -> Result<ExitCode> {
         .map(|g| g.console.dir_name().len())
         .max()
         .unwrap_or(0);
-    for g in &games {
+    let ago = |t: Option<std::time::SystemTime>| t.map(|t| format!(", {}", library::ago(t)));
+    for (i, g) in games.iter().enumerate() {
         let save = match std::fs::metadata(g.save()) {
             Ok(m) => format!(
                 "save {}{}",
                 library::size(m.len()),
-                m.modified()
-                    .map(|t| format!(", {}", library::ago(t)))
-                    .unwrap_or_default()
+                ago(m.modified().ok()).unwrap_or_default()
             ),
             Err(_) => "no save".into(),
+        };
+        let snapshots = g.snapshots()?;
+        let count = match snapshots.len() {
+            0 => String::new(),
+            1 => ", 1 snapshot".into(),
+            n => format!(", {n} snapshots"),
         };
         let mark = if g.plan().is_empty() {
             ""
         } else {
             "  (untidy)"
         };
+        if detail && i > 0 {
+            println!();
+        }
         println!(
-            "{:cw$}  {:width$}  {save}{mark}",
+            "{:cw$}  {:width$}  {save}{count}{mark}",
             g.console.dir_name(),
             g.name
+        );
+        if detail {
+            if snapshots.is_empty() {
+                println!("  no snapshots (the `snapshot` key, t by default, takes one)");
+            }
+            let sw = snapshots.iter().map(|s| s.stamp.len()).max().unwrap_or(0);
+            for (j, s) in snapshots.iter().enumerate() {
+                println!(
+                    "  {:sw$}  {:>8}  {}{}",
+                    s.stamp,
+                    library::size(s.size),
+                    s.modified.map(library::ago).unwrap_or_default(),
+                    if j == 0 { "  (latest)" } else { "" }
+                );
+            }
+        }
+    }
+    if detail && games.iter().any(|g| g.snapshot_dir().is_dir()) {
+        println!(
+            "\nStart from one with `emuneko play NAME -s TIME` (bare -s: the latest; \
+             the start of TIME is enough)."
         );
     }
     let untidy = games.iter().filter(|g| !g.plan().is_empty()).count();
@@ -367,6 +531,29 @@ fn list() -> Result<ExitCode> {
              `emuneko tidy -n` shows what `emuneko tidy` would rename.",
             if untidy == 1 { " is" } else { "s are" }
         );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn games_of(lib: &library::Library, console: Option<rom::Console>) -> Result<Vec<library::Game>> {
+    Ok(lib
+        .games()?
+        .into_iter()
+        .filter(|g| console.is_none_or(|c| g.console == c))
+        .collect())
+}
+
+fn list_empty(lib: &library::Library, console: Option<rom::Console>) -> Result<ExitCode> {
+    match console {
+        Some(c) => println!(
+            "No {} games in {} yet. Add one with `emuneko load <rom or zip>`.",
+            c.label(),
+            lib.root().display()
+        ),
+        None => println!(
+            "No games in {} yet. Add one with `emuneko load <rom or zip>`.",
+            lib.root().display()
+        ),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -401,10 +588,20 @@ fn tidy(dry_run: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn start<C: Core>(core: &mut C, args: &Args) -> Result<()> {
+fn start<C: Core>(
+    core: &mut C,
+    args: &Args,
+    snap: &SnapshotCtx,
+    notice: Option<String>,
+) -> Result<()> {
     match args.dump {
-        Some(n) => dump(core, args, n),
-        None => run(core, args),
+        Some(n) => {
+            if let Some(n) = &notice {
+                eprintln!("{n}");
+            }
+            dump(core, args, n)
+        }
+        None => run(core, args, snap, notice),
     }
 }
 
@@ -726,7 +923,12 @@ fn restore_terminal() {
     term::teardown(&graphics::kitty::shutdown());
 }
 
-fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
+fn run<C: Core>(
+    core: &mut C,
+    args: &Args,
+    snap: &SnapshotCtx,
+    notice: Option<String>,
+) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
     let (config, path) = config::Config::load(args.config.as_deref())?;
     let keymap = cores::keymap::<C::Button>(&config).with_context(|| match &path {
@@ -784,6 +986,9 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
     let mut show_stats = true;
     let mut pad = PadState::default();
     let mut trace = InputTrace::open()?;
+    // A message for the status line (shown even with the stats hidden),
+    // until when.
+    let mut notice = notice.map(|n| (n, Instant::now() + NOTICE_FOR));
 
     // Rolling stats.
     let mut win_start = Instant::now();
@@ -832,6 +1037,16 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
                                 show_stats = !show_stats;
                                 need_clear = true;
                             }
+                            Command::Snapshot => {
+                                let msg = match take_snapshot(core, snap) {
+                                    Ok(stamp) => format!("snapshot {stamp} saved"),
+                                    Err(e) => format!("no snapshot: {e:#}"),
+                                };
+                                if notice.is_none() && !show_stats {
+                                    need_clear = true; // room for its line
+                                }
+                                notice = Some((msg, Instant::now() + NOTICE_FOR));
+                            }
                         }
                     }
                     None => input.apply(k),
@@ -845,7 +1060,16 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
             last_size = (tc, tr);
             need_clear = true;
         }
-        let status_rows = usize::from(show_stats);
+        if notice
+            .as_ref()
+            .is_some_and(|(_, until)| Instant::now() >= *until)
+        {
+            notice = None;
+            if !show_stats {
+                need_clear = true; // give its line back to the picture
+            }
+        }
+        let status_rows = usize::from(show_stats || notice.is_some());
         hb.set_area(
             tc as usize,
             (tr as usize).saturating_sub(status_rows).max(1),
@@ -883,7 +1107,16 @@ fn run<C: Core>(core: &mut C, args: &Args) -> Result<()> {
             win_bytes += last.bytes;
             win_drawn += 1;
 
-            if show_stats {
+            if let Some((msg, _)) = &notice {
+                let line: String = format!(" {msg}").chars().take(tc as usize).collect();
+                write!(
+                    stdout,
+                    "{}{}{}{line}",
+                    term::move_to(0, tr.saturating_sub(1)),
+                    term::SGR_RESET,
+                    term::CLEAR_LINE,
+                )?;
+            } else if show_stats {
                 let (iw, ih) = hb.image_cells();
                 let line = format!(
                     " input: {input_label} | pad: {:<10}{} | {} | {fps:5.1} emu fps | {drawn_fps:5.1} drawn | {mbps:6.2} MB/s | {:6} B/frame | {} | render {render_ms:.2} ms | {iw}x{ih}{}",
@@ -991,5 +1224,115 @@ impl InputTrace {
             self.last = now;
         }
         let _ = self.out.flush();
+    }
+}
+
+#[cfg(test)]
+mod play_tests {
+    use super::play_target;
+
+    fn t(name: Option<&str>, snap: Option<&str>) -> Option<(String, Option<String>)> {
+        play_target(name.map(Into::into), snap.map(Into::into)).ok()
+    }
+
+    #[test]
+    fn a_bare_snapshot_flag_before_the_name_takes_the_latest() {
+        let own = |n: &str, s: Option<&str>| Some((n.to_string(), s.map(String::from)));
+        assert_eq!(t(Some("smw"), None), own("smw", None));
+        assert_eq!(t(Some("smw"), Some("latest")), own("smw", Some("latest")));
+        assert_eq!(t(Some("smw"), Some("2026-11")), own("smw", Some("2026-11")));
+        // `play -s smw`: clap gives -s the name.
+        assert_eq!(t(None, Some("smw")), own("smw", Some("latest")));
+        assert_eq!(t(None, Some("2026-11")), None);
+        assert_eq!(t(None, Some("latest")), None);
+        assert_eq!(t(None, None), None);
+    }
+}
+
+#[cfg(all(test, feature = "gba"))]
+mod snapshot_tests {
+    use super::*;
+
+    const ROM: &[u8] = include_bytes!("../tests/roms/flashcount/flashcount_64k.gba");
+
+    fn ctx(dir: &Path, crc: u32) -> SnapshotCtx {
+        SnapshotCtx {
+            console: rom::Console::Gba,
+            rom_crc32: crc,
+            rom_size: ROM.len() as u64,
+            lib: Some(InLibrary {
+                snapshots: dir.to_path_buf(),
+                restore: None,
+            }),
+        }
+    }
+
+    struct Check(PathBuf);
+    impl core_api::WithCore for Check {
+        type Output = ();
+        fn with<C: Core + 'static>(self, mut core: C) -> Result<()> {
+            let dir = self.0;
+            let crc = library::crc32(ROM);
+            let snap = ctx(&dir, crc);
+            for _ in 0..30 {
+                core.step(PadState::default())?;
+            }
+            let stamp = take_snapshot(&mut core, &snap)?;
+            let path = dir.join(format!("{stamp}.ens"));
+            let file = std::fs::read(&path)?;
+            assert!(file.starts_with(b"EMUNEKO\x1a"));
+            let shot = library::Snapshot {
+                path,
+                stamp,
+                size: file.len() as u64,
+                modified: None,
+            };
+            let frame = |c: &mut C| c.frame().row(80).to_vec();
+            let then = frame(&mut core);
+            for _ in 0..60 {
+                core.step(PadState::default())?;
+            }
+            restore_snapshot(&mut core, &snap, &shot)?;
+            assert!(frame(&mut core) == then);
+            // Another ROM's, another console's, or not a snapshot: refused.
+            let e = restore_snapshot(&mut core, &ctx(&dir, crc ^ 1), &shot).unwrap_err();
+            assert!(format!("{e:#}").contains("another ROM"), "{e:#}");
+            let mut nes = ctx(&dir, crc);
+            nes.console = rom::Console::Nes;
+            let e = restore_snapshot(&mut core, &nes, &shot).unwrap_err();
+            assert!(format!("{e:#}").contains("GBA snapshot"), "{e:#}");
+            std::fs::write(&shot.path, b"junk")?;
+            let e = restore_snapshot(&mut core, &snap, &shot).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("not an emuneko snapshot"),
+                "{e:#}"
+            );
+            // Detached: nowhere to keep one.
+            let mut detached = ctx(&dir, crc);
+            detached.lib = None;
+            assert!(take_snapshot(&mut core, &detached).is_err());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn snapshots_are_written_restored_and_checked() {
+        let dir = std::env::temp_dir().join(format!("emuneko-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rom = rom::Rom {
+            console: rom::Console::Gba,
+            file: None,
+            name: "flashcount.gba".into(),
+            data: ROM.to_vec(),
+        };
+        let battery = saves::Battery::open(saves::Detached).unwrap();
+        core_api::open(
+            rom,
+            battery,
+            &core_api::Options::default(),
+            Check(dir.clone()),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

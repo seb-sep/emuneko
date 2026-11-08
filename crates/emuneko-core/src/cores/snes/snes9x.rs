@@ -402,6 +402,39 @@ impl Core for SnesCore {
         unsafe { s::retro_reset() };
     }
 
+    fn emulator(&self) -> String {
+        format!("Snes9x {}", s::VERSION)
+    }
+
+    fn snapshot(&mut self) -> Result<Vec<u8>> {
+        // SAFETY: the game is loaded; Snes9x writes at most `n` bytes.
+        unsafe {
+            let n = s::retro_serialize_size();
+            ensure!(n > 0, "Snes9x has no state to save");
+            let mut out = vec![0u8; n];
+            ensure!(
+                s::retro_serialize(out.as_mut_ptr().cast(), n),
+                "Snes9x couldn't save the state"
+            );
+            Ok(out)
+        }
+    }
+
+    /// Snes9x checks the format and version and reads every block into
+    /// scratch buffers before applying any. It doesn't record which game a
+    /// state is for: the snapshot header does.
+    fn restore(&mut self, state: &[u8]) -> Result<()> {
+        // SAFETY: the game is loaded; Snes9x only reads `state`.
+        let ok = unsafe { s::retro_unserialize(state.as_ptr().cast(), state.len()) };
+        ensure!(
+            ok,
+            "Snes9x refused the snapshot ({} bytes): damaged, or from a newer Snes9x",
+            state.len()
+        );
+        self.shared_mut().audio.clear();
+        Ok(())
+    }
+
     fn save(&self) -> Option<SaveInfo> {
         let s = self.save.as_ref()?;
         let size = s.initial.len();
@@ -506,6 +539,42 @@ mod tests {
             assert_eq!(counter(&store), Some((n, 0xA5, 2048)));
             assert_eq!(pixel(&mut core, 10, 200), COLORS[n as usize & 3]);
         }
+    }
+
+    #[test]
+    fn snapshots_restore_the_console_and_its_sram() {
+        let store = MemStore::default();
+        let mut core = boot(ROM, &store);
+        frames(&mut core, SETTLE_FRAMES + 2);
+        assert_eq!(counter(&store), Some((1, 0xA5, 2048)));
+        let snap = core.snapshot().unwrap();
+        drop(core);
+        let mut core = boot(ROM, &store);
+        frames(&mut core, SETTLE_FRAMES + 2);
+        assert_eq!(counter(&store), Some((2, 0xA5, 2048)));
+        assert_eq!(pixel(&mut core, 10, 200), COLORS[2]);
+        core.restore(&snap).unwrap();
+        frames(&mut core, SETTLE_FRAMES + 2);
+        assert_eq!(counter(&store), Some((1, 0xA5, 2048)));
+        assert_eq!(pixel(&mut core, 10, 200), COLORS[1]);
+    }
+
+    #[test]
+    fn bad_snapshots_are_refused() {
+        let store = MemStore::default();
+        let mut core = boot(ROM, &store);
+        frames(&mut core, 3);
+        let good = core.snapshot().unwrap();
+        for (what, state) in [
+            ("empty", &[][..]),
+            ("truncated", &good[..good.len() / 2]),
+            ("garbage", &vec![0x5a; good.len()][..]),
+        ] {
+            let err = core.restore(state).expect_err(what).to_string();
+            assert!(err.contains("refused"), "{what}: {err}");
+        }
+        frames(&mut core, 1);
+        assert_eq!(pixel(&mut core, 10, 200), COLORS[1]);
     }
 
     #[test]

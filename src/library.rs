@@ -1,7 +1,9 @@
 //! The game library: `~/.emuneko/roms/<console>/<game>/`, one folder per
 //! game holding, under fixed names, its ROM (`rom.nes`/`rom.gba`/`rom.sfc`,
 //! extracted if it came in a zip), its battery save (`save.sav`) and
-//! `game.toml` (CRC32 and size, where it was imported from).
+//! `game.toml` (CRC32 and size, where it was imported from), and
+//! `snapshots/`, the snapshots taken while playing it
+//! (`<UTC time>.ens`, see [`Game::snapshots`]).
 //!
 //! The folder's name is the game's name, and nothing else repeats it, so
 //! renaming a game is renaming its folder. An imported game is named after
@@ -26,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use emuneko_core::named::Named;
 use emuneko_core::rom::{self, Console, Rom};
 use emuneko_core::saves::file::write_atomic;
+use emuneko_core::snapshot::EXTENSION as SNAPSHOT_EXT;
 
 /// Metadata file in each game folder.
 const META: &str = "game.toml";
@@ -33,6 +36,11 @@ const META: &str = "game.toml";
 const ROM_STEM: &str = "rom";
 /// The battery save in each game folder.
 const SAVE: &str = "save.sav";
+/// The snapshots folder in each game folder.
+const SNAPSHOTS: &str = "snapshots";
+/// How a snapshot's time is written in its file name: UTC, sortable, no
+/// `:` (not allowed in file names everywhere).
+const STAMP: &str = "%Y-%m-%dT%H-%M-%SZ";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 struct Meta {
@@ -80,6 +88,122 @@ impl Game {
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
+
+    /// Where its snapshots go: `snapshots/` in the game's folder.
+    pub fn snapshot_dir(&self) -> PathBuf {
+        self.dir.join(SNAPSHOTS)
+    }
+
+    /// Its snapshots, newest first. None yet (or no folder) is empty.
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        snapshots_in(&self.snapshot_dir())
+    }
+
+    /// The snapshot `which` names: `latest`, or a time as in its file
+    /// name, or the start of one (`2026-11-07T15`; `:` for `-` is fine
+    /// too), if only one starts that way.
+    pub fn find_snapshot(&self, which: &str) -> Result<Snapshot> {
+        let all = self.snapshots()?;
+        if all.is_empty() {
+            bail!(
+                "{} has no snapshots yet; take one while playing (the `snapshot` key, t by default)",
+                self.name
+            );
+        }
+        if which == "latest" {
+            return Ok(all.into_iter().next().expect("not empty"));
+        }
+        let want = which.trim().replace(':', "-");
+        let want = want
+            .strip_suffix(&format!(".{SNAPSHOT_EXT}"))
+            .unwrap_or(&want);
+        if let Some(s) = all.iter().find(|s| s.stamp == want) {
+            return Ok(s.clone());
+        }
+        let hits: Vec<&Snapshot> = all.iter().filter(|s| s.stamp.starts_with(want)).collect();
+        match hits.as_slice() {
+            [s] => Ok((*s).clone()),
+            [] => bail!(
+                "{} has no snapshot {which:?}; its snapshots (`emuneko list {:?}`):\n{}",
+                self.name,
+                self.name,
+                list_stamps(&all)
+            ),
+            many => bail!(
+                "{which:?} starts several of {}'s snapshots, give more of the time:\n{}",
+                self.name,
+                list_stamps(&many.iter().map(|s| (*s).clone()).collect::<Vec<_>>())
+            ),
+        }
+    }
+}
+
+fn list_stamps(s: &[Snapshot]) -> String {
+    s.iter()
+        .map(|s| format!("  {}", s.stamp))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A snapshot file in a game's `snapshots/`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub path: PathBuf,
+    /// Its name without `.ens`: the UTC time it was taken, e.g.
+    /// `2026-11-07T15-04-05Z` (with `-2`, `-3`... after it for more than
+    /// one in a second).
+    pub stamp: String,
+    pub size: u64,
+    /// When the file was written.
+    pub modified: Option<SystemTime>,
+}
+
+/// The `.ens` files in `dir`, newest first.
+fn snapshots_in(dir: &Path) -> Result<Vec<Snapshot>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let e = e?;
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != SNAPSHOT_EXT) || !path.is_file() {
+            continue;
+        }
+        let Some(stamp) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let meta = e.metadata().ok();
+        out.push(Snapshot {
+            stamp: stamp.to_string(),
+            size: meta.as_ref().map_or(0, |m| m.len()),
+            modified: meta.and_then(|m| m.modified().ok()),
+            path,
+        });
+    }
+    // The time, then the -N after it, as a number.
+    let key = |s: &Snapshot| -> (String, u32) {
+        match s.stamp.rsplit_once("Z-") {
+            Some((t, n)) => (t.to_string(), n.parse().unwrap_or(0)),
+            None => (s.stamp.trim_end_matches('Z').to_string(), 0),
+        }
+    };
+    out.sort_by_key(|s| std::cmp::Reverse(key(s)));
+    Ok(out)
+}
+
+/// A path in `dir` for a new snapshot taken at `at`, not yet taken.
+pub fn new_snapshot_path(dir: &Path, at: jiff::Timestamp) -> PathBuf {
+    let stamp = at.strftime(STAMP).to_string();
+    let mut path = dir.join(format!("{stamp}.{SNAPSHOT_EXT}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stamp}-{n}.{SNAPSHOT_EXT}"));
+        n += 1;
+    }
+    path
 }
 
 /// How [`Library::tidy`] moves a game folder onto the fixed names.
@@ -298,6 +422,33 @@ impl Library {
     /// "Mega Man 2 (USA)", not "Mega Man Zero 2"), then names containing
     /// every word of it. `console` narrows the search.
     pub fn lookup(&self, query: &str, console: Option<Console>) -> Result<Game> {
+        let (games, hits) = self.matching(query, console)?;
+        match hits.as_slice() {
+            [g] => Ok(g.clone()),
+            [] if games == 0 => bail!(
+                "the library ({}) has no games yet; run `emuneko <rom or zip>` or \
+                 `emuneko add <rom or zip>` to add one",
+                self.root.display()
+            ),
+            [] => bail!("no game in the library matches {query:?} (see `emuneko list`)"),
+            many => bail!(
+                "{query:?} matches several games, be more specific{}:\n{}",
+                if console.is_none() && many.iter().any(|g| g.console != many[0].console) {
+                    " or pass --console"
+                } else {
+                    ""
+                },
+                many.iter()
+                    .map(|g| format!("  {} {}", g.console.dir_name(), g.name))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        }
+    }
+
+    /// Every game `query` names, by the rules of [`lookup`](Self::lookup)
+    /// (the best tier that has any), and how many games were searched.
+    pub fn matching(&self, query: &str, console: Option<Console>) -> Result<(usize, Vec<Game>)> {
         let games: Vec<Game> = self
             .games()?
             .into_iter()
@@ -320,27 +471,8 @@ impl Library {
             })
             .find(|h| !h.is_empty())
             .unwrap_or_default();
-        match hits.as_slice() {
-            [g] => Ok((*g).clone()),
-            [] if games.is_empty() => bail!(
-                "the library ({}) has no games yet; run `emuneko <rom or zip>` or \
-                 `emuneko add <rom or zip>` to add one",
-                self.root.display()
-            ),
-            [] => bail!("no game in the library matches {query:?} (see `emuneko list`)"),
-            many => bail!(
-                "{query:?} matches several games, be more specific{}:\n{}",
-                if console.is_none() && many.iter().any(|g| g.console != many[0].console) {
-                    " or pass --console"
-                } else {
-                    ""
-                },
-                many.iter()
-                    .map(|g| format!("  {} {}", g.console.dir_name(), g.name))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
-        }
+        let hits = hits.into_iter().cloned().collect();
+        Ok((games.len(), hits))
     }
 }
 
@@ -493,7 +625,8 @@ fn squash(s: &str) -> String {
         .collect()
 }
 
-fn crc32(data: &[u8]) -> u32 {
+/// CRC32 of a ROM (as `game.toml` and snapshots record it).
+pub fn crc32(data: &[u8]) -> u32 {
     let mut c = flate2::Crc::new();
     c.update(data);
     c.sum()
@@ -548,6 +681,82 @@ mod tests {
             name: name.into(),
             data: data.to_vec(),
         }
+    }
+
+    #[test]
+    fn snapshots_are_listed_newest_first_and_found_by_time() {
+        let d = tmpdir("snapshots");
+        let lib = Library::at(d.join("roms"));
+        let g = lib
+            .import(
+                &rom(Console::Gba, "Game.gba", b"gba rom"),
+                &d.join("Game.gba"),
+            )
+            .unwrap()
+            .game;
+        assert_eq!(g.snapshots().unwrap(), vec![]);
+        assert!(g.find_snapshot("latest").is_err());
+        let dir = g.snapshot_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let mut made = Vec::new();
+        for t in [
+            "2026-11-07T15:04:05Z",
+            "2026-11-07T15:04:05Z",
+            "2026-11-06T09:00:00Z",
+            "2026-11-07T15:04:05Z",
+        ] {
+            let p = new_snapshot_path(&dir, at(t));
+            fs::write(&p, b"x").unwrap();
+            made.push(p.file_stem().unwrap().to_string_lossy().into_owned());
+        }
+        assert_eq!(
+            made,
+            [
+                "2026-11-07T15-04-05Z",
+                "2026-11-07T15-04-05Z-2",
+                "2026-11-06T09-00-00Z",
+                "2026-11-07T15-04-05Z-3"
+            ]
+        );
+        // Not snapshots: ignored.
+        fs::write(dir.join("notes.txt"), b"x").unwrap();
+        fs::write(dir.join("x.ens.tmp"), b"x").unwrap();
+        // Ten in a second sort by number, not text.
+        for _ in 4..=10 {
+            fs::write(new_snapshot_path(&dir, at("2026-11-07T15:04:05Z")), b"x").unwrap();
+        }
+        let stamps: Vec<String> = g
+            .snapshots()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.stamp)
+            .collect();
+        assert_eq!(stamps.len(), 11);
+        assert_eq!(stamps[0], "2026-11-07T15-04-05Z-10");
+        assert_eq!(stamps[8], "2026-11-07T15-04-05Z-2");
+        assert_eq!(stamps[9], "2026-11-07T15-04-05Z");
+        assert_eq!(stamps[10], "2026-11-06T09-00-00Z");
+        let find = |w: &str| g.find_snapshot(w).map(|s| s.stamp);
+        assert_eq!(find("latest").unwrap(), "2026-11-07T15-04-05Z-10");
+        assert_eq!(find("2026-11-06").unwrap(), "2026-11-06T09-00-00Z");
+        assert_eq!(
+            find("2026-11-07T15:04:05Z").unwrap(),
+            "2026-11-07T15-04-05Z"
+        );
+        assert_eq!(
+            find("2026-11-07T15-04-05Z-3.ens").unwrap(),
+            "2026-11-07T15-04-05Z-3"
+        );
+        let many = find("2026-11-07").unwrap_err().to_string();
+        assert!(many.contains("several"), "{many}");
+        let none = find("2025").unwrap_err().to_string();
+        assert!(none.contains("no snapshot"), "{none}");
+        // A snapshots folder doesn't make the game untidy, or another game.
+        let again = lib.games().unwrap();
+        assert_eq!(again.len(), 1);
+        assert!(again[0].plan().is_empty());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

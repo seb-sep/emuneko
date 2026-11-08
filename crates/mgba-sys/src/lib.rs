@@ -22,6 +22,9 @@
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
+/// The mGBA version built, e.g. "0.10.5" (from `mgba/version.cmake`).
+pub const VERSION: &str = env!("EMUNEKO_MGBA_VERSION");
+
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

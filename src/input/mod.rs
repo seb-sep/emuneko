@@ -39,6 +39,9 @@ named_enum! {
         Reset = "reset",
         /// Show or hide the status line (input, fps, bandwidth, renderer).
         ToggleStats = "stats",
+        /// Take a snapshot of the whole console, into the game's
+        /// snapshots/ folder (`emuneko play GAME -s` picks it up again).
+        Snapshot = "snapshot",
     }
 }
 
@@ -49,6 +52,7 @@ impl Command {
             Command::Pause => &["p"],
             Command::Reset => &["r"],
             Command::ToggleStats => &["tab"],
+            Command::Snapshot => &["t"],
         }
     }
 }

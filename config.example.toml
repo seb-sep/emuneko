@@ -31,6 +31,9 @@ pause = ["p"]
 reset = ["r"]
 # Show or hide the status line (input, fps, bandwidth, renderer).
 stats = ["tab"]
+# Take a snapshot of the whole console, into the game's
+# snapshots/ folder (`emuneko play GAME -s` picks it up again).
+snapshot = ["t"]
 
 # Video output. The matching command-line flags override these.
 [graphics]

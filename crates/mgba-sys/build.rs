@@ -21,6 +21,26 @@ fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest.join("mgba");
     println!("cargo:rerun-if-changed=wrapper.h");
+    // mGBA's version, from the file its CMake reads it from, for
+    // `mgba_sys::VERSION`.
+    println!("cargo:rerun-if-changed=mgba/version.cmake");
+    let vc = std::fs::read_to_string("mgba/version.cmake").expect("mgba/version.cmake");
+    let part = |name: &str| {
+        vc.lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix(&format!("set({name} "))?
+                    .strip_suffix(')')
+            })
+            .unwrap_or_else(|| panic!("no {name} in mgba/version.cmake"))
+            .to_string()
+    };
+    println!(
+        "cargo:rustc-env=EMUNEKO_MGBA_VERSION={}.{}.{}",
+        part("LIB_VERSION_MAJOR"),
+        part("LIB_VERSION_MINOR"),
+        part("LIB_VERSION_PATCH")
+    );
     println!("cargo:rerun-if-changed=layout.c");
     println!("cargo:rerun-if-changed=mgba/CMakeLists.txt");
     println!("cargo:rerun-if-changed=mgba/include");

@@ -80,6 +80,18 @@ fn main() {
     let src = manifest.join("snes9x");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=wrapper.h");
+    // Snes9x's version, for `snes9x_sys::VERSION`.
+    println!("cargo:rerun-if-changed=snes9x/snes9x.h");
+    let h = std::fs::read_to_string("snes9x/snes9x.h").expect("snes9x/snes9x.h");
+    let version = h
+        .lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix("#define")?.trim_start();
+            let v = rest.strip_prefix("VERSION")?.trim();
+            v.strip_prefix('"')?.strip_suffix('"').map(str::to_string)
+        })
+        .expect("no #define VERSION in snes9x/snes9x.h");
+    println!("cargo:rustc-env=EMUNEKO_SNES9X_VERSION={version}");
     println!("cargo:rerun-if-changed=shim.h");
     println!("cargo:rerun-if-changed=shim.c");
     if !src.join("libretro/libretro.cpp").exists() {

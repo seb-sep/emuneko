@@ -85,6 +85,23 @@ pub trait Core {
         None
     }
 
+    /// The emulator and its version, e.g. "mGBA 0.10.5": recorded in
+    /// snapshots, and in messages about them.
+    fn emulator(&self) -> String;
+
+    /// The whole console's state, as the emulator serializes it (game
+    /// memory, save memory included, CPU, video, sound). Opaque outside
+    /// the core; [`restore`](Self::restore) takes it back. Called between
+    /// frames.
+    fn snapshot(&mut self) -> Result<Vec<u8>>;
+
+    /// Replace the console's state with one from
+    /// [`snapshot`](Self::snapshot). An error, not a panic, for a state
+    /// that isn't valid or that this emulator version can't load, and then
+    /// the running game is as it was. The save memory comes back too, so
+    /// the battery save follows it once it's next written.
+    fn restore(&mut self, state: &[u8]) -> Result<()>;
+
     /// Extra status-line text, if the core has any.
     fn status(&self) -> Option<String> {
         None
