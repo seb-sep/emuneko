@@ -2,7 +2,6 @@ mod audio;
 mod cli;
 mod config;
 mod cores;
-mod foreign;
 mod graphics;
 mod input;
 mod library;
@@ -71,12 +70,8 @@ struct Cli {
 enum Sub {
     /// Add ROMs (or zips) to the library, ~/.emuneko/roms/<console>/<game>/,
     /// without playing them. A .sav next to a ROM is copied along.
-    ///
-    /// Snapshots from Snes9x, or from apps built on it like Delta (.svs),
-    /// load too: into the snapshots of the game whose ROM they were taken
-    /// with (load the ROM first).
     Load {
-        /// ROM files or zips, or other emulators' snapshots.
+        /// ROM files or zips.
         #[arg(required = true, value_name = "ROM")]
         roms: Vec<PathBuf>,
         /// Which console the ROMs are for, instead of guessing from the
@@ -87,10 +82,6 @@ enum Sub {
         /// instead of the ROM's file name. Only with a single ROM.
         #[arg(short, long, value_name = "NAME")]
         name: Option<String>,
-        /// For a snapshot: the game it's for, if the snapshot doesn't say
-        /// (as for `play`, part of the name will do).
-        #[arg(long, value_name = "GAME")]
-        game: Option<String>,
     },
     /// Play a game from the library, with its save. NAME can be part of the
     /// name: every word must appear in it, ignoring case and punctuation.
@@ -258,8 +249,7 @@ fn main() -> Result<ExitCode> {
             roms,
             console,
             name,
-            game,
-        }) => load(&roms, console, name.as_deref(), game.as_deref()),
+        }) => load(&roms, console, name.as_deref()),
         Some(Sub::List { query, console }) => list(query.as_deref(), console),
         Some(Sub::Tidy { dry_run }) => tidy(dry_run),
         Some(Sub::Sync(cmd)) => sync::run(cmd),
@@ -400,12 +390,7 @@ fn take_snapshot<C: Core>(core: &mut C, snap: &SnapshotCtx) -> Result<String> {
 }
 
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
-fn load(
-    roms: &[PathBuf],
-    console: Option<rom::Console>,
-    name: Option<&str>,
-    game: Option<&str>,
-) -> Result<ExitCode> {
+fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> Result<ExitCode> {
     anyhow::ensure!(
         name.is_none() || roms.len() == 1,
         "--name names one game; load the ROMs one at a time to name each"
@@ -413,15 +398,6 @@ fn load(
     let lib = library::Library::open()?;
     let mut failed = false;
     for path in roms {
-        match load_snapshot(&lib, path, game) {
-            Ok(None) => {}
-            Ok(Some(())) => continue,
-            Err(e) => {
-                eprintln!("emuneko: {}: {e:#}", path.display());
-                failed = true;
-                continue;
-            }
-        }
         let done = rom::load(path, console).and_then(|r| lib.import_as(&r, path, name));
         match done {
             Ok(i) if i.added => {
@@ -457,30 +433,6 @@ fn load(
     } else {
         ExitCode::SUCCESS
     })
-}
-
-/// `emuneko load` of another emulator's snapshot: into its game's
-/// snapshots, timed by the file's modification time. `None`: not one.
-fn load_snapshot(lib: &library::Library, path: &Path, game: Option<&str>) -> Result<Option<()>> {
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let Some(f) = foreign::detect(&data) else {
-        return Ok(None);
-    };
-    let g = foreign::find_game(lib, &f, game)?;
-    let at = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| jiff::Timestamp::try_from(t).ok())
-        .unwrap_or_else(jiff::Timestamp::now);
-    let stamp = foreign::import(&g, &f, at)?;
-    println!(
-        "added {} as a snapshot of {} ({}): {stamp}",
-        f.from,
-        g.name,
-        g.console.dir_name()
-    );
-    println!("  play from it with `emuneko play {:?} -s {stamp}`", g.name);
-    Ok(Some(()))
 }
 
 /// `emuneko list [CONSOLE | NAME]`: one line per game: console, name,
