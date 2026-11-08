@@ -116,6 +116,7 @@ src/                   the terminal app
 ├── cli.rs             `emuneko config validate|show|guide|init|edit`
 ├── named.rs           clap parser for Named enums
 ├── library.rs         ~/.emuneko/roms: load (import), lookup by name, list, snapshots
+├── foreign.rs         other emulators' snapshots (Snes9x, Delta) → .ens
 ├── term.rs            raw mode, alternate screen, window size, startup probe
 ├── config/
 │   ├── mod.rs         ~/.emuneko/config.toml: loading, [graphics], sections, Console descriptors
@@ -443,6 +444,24 @@ checks its own version and contents, and a state it can't load is an error
 that leaves nothing changed. Snapshots from an older version of an emulator
 usually load; from a newer one, they may not. `emuneko sync` syncs them
 with the rest of the game's folder.
+
+#### From other emulators
+
+`emuneko load` also takes Snes9x snapshots: Snes9x's own (`.000`–`.009`,
+plain or gzipped) and those of apps built on it, like Delta on iOS (`.svs`).
+emuneko's SNES core is Snes9x, which reads every snapshot version up to
+its own, so the state is kept as it is, behind an `.ens` header, in the
+snapshots of the game it was taken with. That's the library game whose ROM
+has the SHA-1 Delta names it by (Delta keeps games as `<SHA-1>.sfc`), or
+for Snes9x the one named like the ROM file; `--game NAME` says which when
+neither works. Load the ROM first. The snapshot is restored once, without
+touching the game's save, before it's added, and it's timed by the file's
+modification time.
+
+```sh
+emuneko load "Mega Man X (USA) (Rev 1).zip" "11426-857-AM.svs"
+emuneko play "mega man x" -s
+```
 
 ### Detached play
 
