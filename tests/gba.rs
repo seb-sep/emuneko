@@ -113,7 +113,7 @@ fn library_load_play_list_round_trip() {
     assert!(ok, "{err}");
     assert!(out.starts_with("added Flash Count (gba)"), "{out}");
     let folder = home.join(".emuneko/roms/gba/Flash Count");
-    assert!(folder.join("Flash Count.gba").is_file());
+    assert!(folder.join("rom.gba").is_file());
     let (_, out, _) = emuneko(&home, &["load", game.to_str().unwrap()]);
     assert!(
         out.contains("already in the library as Flash Count"),
@@ -135,7 +135,7 @@ fn library_load_play_list_round_trip() {
         };
         assert!(err.contains(want) && !err.contains("not kept"), "{err}");
         assert_eq!(bars(&png, 40, green), boot, "boot {boot}");
-        let sav = std::fs::read(folder.join("Flash Count.sav")).unwrap();
+        let sav = std::fs::read(folder.join("save.sav")).unwrap();
         assert_eq!(sav.len(), 64 * 1024);
         assert_eq!(sav[0], boot as u8 + 1);
     }

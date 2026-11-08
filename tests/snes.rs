@@ -101,7 +101,7 @@ fn library_load_play_list_round_trip() {
     assert!(ok, "{err}");
     assert!(out.starts_with("added SRAM Count (snes)"), "{out}");
     let folder = home.join(".emuneko/roms/snes/SRAM Count");
-    assert!(folder.join("SRAM Count.sfc").is_file());
+    assert!(folder.join("rom.sfc").is_file());
     let (_, out, _) = emuneko(&home, &["ls"]);
     assert_eq!(out.trim(), "snes  SRAM Count  no save");
     for boot in 1..=3 {
@@ -116,7 +116,7 @@ fn library_load_play_list_round_trip() {
             "{err}"
         );
         assert_eq!(halves(&png), (BLUE, COLORS[boot & 3]), "boot {boot}");
-        let sav = std::fs::read(folder.join("SRAM Count.sav")).unwrap();
+        let sav = std::fs::read(folder.join("save.sav")).unwrap();
         assert_eq!(sav.len(), 2048);
         assert_eq!((sav[0], sav[1]), (boot as u8, 0xA5));
     }

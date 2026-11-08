@@ -350,19 +350,23 @@ emuneko path/to/game.gba                              # play a file detached
 ### Library
 
 `emuneko load ROM...` sets games up in `~/.emuneko/roms`: one folder per
-game, per console, holding the ROM (extracted, if it came in a zip), its
-battery save, and `game.toml`:
+game, per console. The folder's name is the game's name; the files in it
+have fixed names: the ROM (extracted, if it came in a zip), its battery
+save, and `game.toml`:
 
 ```
 ~/.emuneko/roms/
 ├── gba/Mega Man Zero (USA, Europe)/
-│   ├── Mega Man Zero (USA, Europe).gba
-│   ├── Mega Man Zero (USA, Europe).sav
-│   └── game.toml          name, ROM file, CRC32 and size, where it came from
+│   ├── rom.gba
+│   ├── save.sav
+│   └── game.toml          CRC32 and size, where it came from
 └── nes/Mega Man 2 (USA)/
-    ├── Mega Man 2 (USA).nes
+    ├── rom.nes
     └── game.toml
 ```
+
+Nothing but the folder carries the name, so renaming a game is renaming
+its folder.
 
 - **Names** come from the ROM's file name without the extension (the
   entry's, for a zip), since iNES headers carry no title and No-Intro style
@@ -373,7 +377,7 @@ battery save, and `game.toml`:
 - **Loading the same ROM again** (same console, CRC32, size and bytes, from
   anywhere, under any name) says it's already there and changes nothing.
 - **An existing save** next to the source (`Game.zip` → `Game.sav`) is copied
-  into the new folder; the original is left alone.
+  into the new folder as `save.sav`; the original is left alone.
 - **`emuneko play NAME`** finds the game ignoring case and punctuation: an
   exact name first, then names containing the whole query (`megaman 2` →
   `Mega Man 2 (USA)`, not `Mega Man Zero 2`), then names containing every
@@ -381,7 +385,11 @@ battery save, and `game.toml`:
   the search. All the play options below work with it.
 - **`emuneko list`** (`ls`) prints console, name and save (size and age).
 - The library is just folders: one added by hand (a ROM named after its
-  folder, or the only ROM in it) is found without `game.toml`.
+  folder, or the only ROM in it) is found without `game.toml`. The first
+  time it's read, its ROM is renamed `rom.<ext>` and the `.sav` beside it
+  `save.sav`; folders from before the fixed names (`<game>.gba`,
+  `<game>.sav`, a `name` and `rom` in `game.toml`) are moved over the same
+  way. Nothing is overwritten.
 
 ### Detached play
 
@@ -441,7 +449,7 @@ SRAM, Flash and EEPROM; NES battery-backed PRG-RAM; SNES cartridge SRAM), as opp
 snapshots. They work the same way for every core, through `crates/emuneko-core/src/saves/`:
 
 - **Where:** with `play`, in the game's library folder next to its ROM
-  (`<game>.sav`); detached, nowhere (the `Detached` store), unless
+  (`save.sav`); detached, nowhere (the `Detached` store), unless
   `--save PATH`. The file is the raw save memory, the format other
   emulators and flash carts use, so existing saves can be dropped in.
 - **Who does what:** the frontend opens a `Battery` on a `FileStore` (or
@@ -450,8 +458,8 @@ snapshots. They work the same way for every core, through `crates/emuneko-core/s
   gives it the save memory whenever that's consistent (the core knows when),
   and once more when it's dropped (on every path out: `q`/Esc, Ctrl-C, an
   error). Cores never see paths or files.
-- **Atomic:** a write is `Game.sav.tmp` with the exact bytes, fsync, rename
-  over `Game.sav`, fsync the directory. A crash or power loss leaves the
+- **Atomic:** a write is `save.sav.tmp` with the exact bytes, fsync, rename
+  over `save.sav`, fsync the directory. A crash or power loss leaves the
   previous save or the new one, never a half-written file. The flip side: if
   emuneko is killed within about a quarter second after an in-game save, that
   save is lost (the previous one stays intact).
