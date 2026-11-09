@@ -73,8 +73,16 @@ fn mgba_label(t: m::SavedataType) -> &'static str {
 
 // ---- logging ----
 
+/// A `va_list` as a function receives it. Where it's an array type (x86_64
+/// outside Windows: `__va_list_tag[1]`), C passes a pointer to its first
+/// element; elsewhere (macOS and Linux on arm64, wasm) the `va_list` itself.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+type VaListArg = *mut m::__va_list_tag;
+#[cfg(not(all(target_arch = "x86_64", not(windows))))]
+type VaListArg = m::va_list;
+
 unsafe extern "C" {
-    fn vsnprintf(buf: *mut c_char, n: usize, fmt: *const c_char, ap: m::va_list) -> c_int;
+    fn vsnprintf(buf: *mut c_char, n: usize, fmt: *const c_char, ap: VaListArg) -> c_int;
 }
 
 /// mGBA prints to stdout when no logger is set, which would corrupt the
@@ -85,7 +93,7 @@ unsafe extern "C" fn log_cb(
     category: c_int,
     level: m::mLogLevel,
     fmt: *const c_char,
-    ap: m::va_list,
+    ap: VaListArg,
 ) {
     static VERBOSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*VERBOSE.get_or_init(|| std::env::var_os("EMUNEKO_MGBA_LOG").is_some()) {

@@ -44,6 +44,15 @@ the browser app in the same build, GBA would come back. Likewise
 `--features snes` for a SNES-only build.) The ROM of a
 console left out is refused with a message saying which feature it needs.
 
+### Release builds
+
+`.github/workflows/release.yml` builds the terminal app with all three
+consoles for macOS on Apple silicon (macOS 11+) and x86_64 Linux (glibc
+2.34+, plus ALSA's `libasound.so.2` at run time). It runs only by hand:
+Actions > Release builds > Run workflow. Each target's
+`emuneko-<version>-<commit>-<target>.tar.gz` (the binary, README and
+`config.example.toml`) and its `.sha256` are uploaded as run artifacts.
+
 The repo is one cargo workspace: the terminal app at the root, plus
 `crates/emuneko-core`, `crates/mgba-sys`, `crates/snes9x-sys` and `web/`,
 sharing one `Cargo.lock` and `target/`. The first GBA build compiles mGBA
