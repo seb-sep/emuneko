@@ -39,4 +39,12 @@ gba = ["emuneko-core/gba"]
 snes = ["emuneko-core/snes"]
 
 [workspace]
-members = ["crates/emuneko-core", "crates/mgba-sys", "crates/snes9x-sys", "web"]
+members = [
+    "crates/emuneko-core",
+    "crates/mgba-sys",
+    "crates/snes9x-sys",
+    "crates/libretro-sys",
+    "crates/libretro-build",
+    "crates/libretro-fake",
+    "web",
+]

@@ -527,6 +527,8 @@ dependencies = [
  "anyhow",
  "flate2",
  "libc",
+ "libretro-fake",
+ "libretro-sys",
  "md-5",
  "mgba-sys",
  "serde",
@@ -1002,6 +1004,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "libretro-build"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "libretro-fake"
+version = "0.1.0"
+dependencies = [
+ "libretro-build",
+ "libretro-sys",
+]
+
+[[package]]
+name = "libretro-sys"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
 ]
 
 [[package]]
@@ -1618,8 +1642,8 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 name = "snes9x-sys"
 version = "1.63.0"
 dependencies = [
- "bindgen",
- "cc",
+ "libretro-build",
+ "libretro-sys",
 ]
 
 [[package]]

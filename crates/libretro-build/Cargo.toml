@@ -1,0 +1,9 @@
+[package]
+name = "libretro-build"
+version = "0.1.0"
+edition = "2021"
+description = "build.rs helper: compiles a libretro core with its symbols prefixed, and generates its Rust API table"
+publish = false
+
+[dependencies]
+cc = { version = "1", features = ["parallel"] }

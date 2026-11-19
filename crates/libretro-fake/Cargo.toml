@@ -1,0 +1,12 @@
+[package]
+name = "libretro-fake"
+version = "0.1.0"
+edition = "2021"
+description = "Test-only libretro cores (one C file built three times, with prefixes), for emuneko's libretro frontend and symbol checks"
+publish = false
+
+[dependencies]
+libretro-sys = { path = "../libretro-sys" }
+
+[build-dependencies]
+libretro-build = { path = "../libretro-build" }

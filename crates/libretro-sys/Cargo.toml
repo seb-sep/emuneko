@@ -1,0 +1,14 @@
+[package]
+name = "libretro-sys"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "libretro.h's types and constants, and the table of one core's API functions, for emuneko"
+publish = false
+
+[build-dependencies]
+bindgen = "0.72"
+
+[lib]
+# libretro.h's comments contain C snippets that rustdoc would try to compile
+doctest = false
