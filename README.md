@@ -1,6 +1,6 @@
 # emuneko
 
-An NES, Game Boy Advance and Super Nintendo emulator frontend that renders directly in the
+An NES, Game Boy Advance, Super Nintendo and PlayStation emulator frontend that renders directly in the
 terminal with Unicode half-block characters, or with real pixels via the
 [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 when the terminal supports it, with audio via `cpal`.
@@ -8,7 +8,8 @@ when the terminal supports it, with audio via `cpal`.
 Emulation is done by [`tetanes-core`](https://crates.io/crates/tetanes-core)
 (NES), [mGBA](https://github.com/mgba-emu/mgba) 0.10.5 (GBA, built from
 source in `crates/mgba-sys`) and [Snes9x](https://github.com/snes9xgit/snes9x)
-1.63 (SNES, built from source in `crates/snes9x-sys`); this crate is only the terminal frontend (video +
+1.63 (SNES, built from source in `crates/snes9x-sys`) and [Beetle PSX](https://github.com/libretro/beetle-psx-libretro)
+(PlayStation, built from source in `crates/beetle-psx-sys`); this crate is only the terminal frontend (video +
 input + audio output + frame pacing + saves).
 
 ![gameplay at 1:1](docs/gameplay-1x.png)
@@ -24,7 +25,7 @@ git submodule update --init
 cargo build --release
 ```
 
-Each console is a cargo feature, `nes`, `gba` and `snes`, all on by
+Each console is a cargo feature, `nes`, `gba`, `snes` and `ps1`, all on by
 default; build with any of them. GBA builds mGBA from source, so it needs **cmake**
 (3.5+), **a C compiler** (clang or gcc) and **libclang** (for bindgen; on
 macOS the Xcode command line tools provide it, on Debian/Ubuntu install
@@ -32,7 +33,10 @@ macOS the Xcode command line tools provide it, on Debian/Ubuntu install
 build the NES-only binary, which needs only Rust. SNES builds Snes9x's C++
 core and its libretro frontend with the `cc` crate (no cmake), so it needs
 **a C++17 compiler** and **libclang**, plus the `crates/snes9x-sys/snes9x`
-submodule; it's native only (the browser app doesn't have it). Snes9x is
+submodule; it's native only (the browser app doesn't have it). PS1 builds Beetle PSX's C with the
+`cc` crate, so it needs **a C compiler** and **libclang**, plus the
+`crates/beetle-psx-sys/beetle-psx` submodule; it's native only too, and needs
+a PS1 BIOS to play ([PlayStation](#playstation)). Snes9x is
 licensed for **non-commercial use only** (see [Licenses](#licenses)):
 
 ```sh
@@ -109,9 +113,13 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 │   │   ├── save_type.rs  save-type selection (.sav size, table, ROM ID string)
 │   │   ├── vfile.rs      SaveFile: our VFile for mGBA, persisting to the Battery
 │   │   └── tests_roms.rs save tests driven by tests/roms/saves
-│   └── snes/
-│       ├── mod.rs        SnesButton
-│       └── snes9x.rs     Snes9x: its LibretroCore impl, and SnesCore = LibretroFrontend<Snes9x>, `snes` feature
+│   ├── snes/
+│   │   ├── mod.rs        SnesButton
+│   │   └── snes9x.rs     Snes9x: its LibretroCore impl, and SnesCore = LibretroFrontend<Snes9x>, `snes` feature
+│   └── ps1/
+│       ├── mod.rs        Ps1Button, Ps1Core = LibretroFrontend<Beetle>, `ps1` feature
+│       ├── beetle.rs     Beetle: its LibretroCore impl (options, memory card, BIOS errors)
+│       └── bios.rs       BIOS identification, best per region, the temporary system directory
 ├── pad.rs             PadButton trait, PadState
 ├── saves/
 │   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
@@ -122,10 +130,12 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 │   ├── state.rs       sync.json: the base, nested by console and game, stamped with the remote
 │   └── memory.rs      in-memory Files and Remote, and two-machine tests
 ├── rom.rs             Console, console detection (extension / header), .zip reader, .sav path
+├── disc.rs            disc images: .cue/.m3u parsing, fingerprints, grouping discs into one game
 ├── snapshot.rs        .ens snapshot files: header (console, emulator, ROM) + the core's state
 └── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm (plus its browser glue); `mgba/` is the submodule
 crates/snes9x-sys/     Snes9x's core + libretro frontend built with cc (static), its libretro symbols prefixed `snes9x_`, native only; `snes9x/` is the submodule
+crates/beetle-psx-sys/ Beetle PSX built with cc (static), its libretro symbols prefixed `beetle_`, native only; `beetle-psx/` is the submodule
 crates/libretro-sys/   libretro.h's types and constants (bindgen, vendored header) and RetroApi, one core's entry points; native only
 crates/libretro-build/ build.rs helper for a libretro core's -sys crate: compiles it with its symbols prefixed and generates the matching Rust declarations
 crates/libretro-fake/  a tiny libretro core built three times (different prefixes), to test the generic frontend and that several cores link side by side
@@ -239,7 +249,7 @@ Physical keys are tracked rather than buttons, so holding Right + D and
 releasing one keeps the D-pad held. Focus-change reporting is enabled, and
 losing focus clears all held keys (release events for keys let go in another
 window never arrive). Hotkeys (`q`/Esc/Ctrl-C quit, `p` pause, `r` reset, Tab
-status line, `t` snapshot) never reach the pad. The status line shows the held buttons.
+status line, `t` snapshot, `f6` next disc) never reach the pad. The status line shows the held buttons.
 
 | Button | NES and GBA | SNES |
 |---|---|---|
@@ -253,13 +263,15 @@ status line, `t` snapshot) never reach the pad. The status line shows the held b
 | Start | Enter | Enter |
 | Select | Space / Backspace / Shift | Space / Backspace / Shift |
 
+The PlayStation's digital pad is in [its own section](#playstation).
+
 The GBA shares the NES keys for the buttons both have. L and R sit next to
 them: `U`/`I` above `J`/`K` (B/A) on the right hand, and `C`/`V` continuing the
 `Z`/`X` row on the left. The SNES keeps the same A/B, puts Y and X on `U`/`I`
 above B and A (the face buttons' shape on the controller), and moves L and R
 out to `Y`/`O` on either side of them (`C`/`V` too, as on the GBA).
 
-`P` pause · `R` reset · `Tab` toggle stats line · `T` take a snapshot ([Snapshots](#snapshots)) · `Q` / `Esc` / `Ctrl-C` quit
+`P` pause · `R` reset · `Tab` toggle stats line · `T` take a snapshot ([Snapshots](#snapshots)) · `F6` next disc ([PlayStation](#playstation)) · `Q` / `Esc` / `Ctrl-C` quit
 
 Bindings can be changed in the config file; see [Configuration](#configuration).
 
@@ -374,6 +386,9 @@ emuneko play "some game"                              # play it, with its save
 emuneko play "some game" -s                           # ...from its latest snapshot
 emuneko play "some game" -s 2026-11-07T15             # ...from a given one
 emuneko path/to/game.gba                              # play a file detached
+emuneko load ~/bios/                                  # install PS1 BIOS files
+emuneko load disc1.cue disc2.cue disc3.cue -n "FF7"   # add a multi-disc game
+emuneko play ff7 --disc 2                             # ...starting on disc 2
 ```
 
 (From a checkout, `cargo run --release -- <args>`.)
@@ -440,7 +455,7 @@ its folder.
   word. If that's still several games, it lists them; `--console` narrows
   the search. All the play options below work with it.
 - **`emuneko list`** (`ls`) prints console, name, save (size and age) and
-  how many snapshots. `emuneko list CONSOLE` (`nes`, `gba`, `snes`) lists
+  how many snapshots. `emuneko list CONSOLE` (`nes`, `gba`, `snes`, `ps1`) lists
   one console's games; `emuneko list NAME` lists the games NAME matches (by
   the same rules as `play`, so all of them when it's several), each with its
   snapshots. It only reads: folders not on the fixed names are marked
@@ -513,6 +528,8 @@ Options:
   [Battery saves](#battery-saves)).
 - `--bios PATH` — GBA: boot a real GBA BIOS image (with the boot logo)
   instead of mGBA's built-in HLE BIOS (the default; no BIOS file needed).
+  PS1: use this BIOS file for its region instead of the installed one.
+- `--disc N` — PS1 multi-disc game: start on disc N (from 1).
 
 - `--renderer auto|halfblock|kitty` — video backend (default: `[graphics] renderer` from the config, else `auto`: kitty graphics if the terminal answers the query, else half-block).
 - `--kitty-transmit auto|shm|direct` — how kitty frames are transmitted (default: `[graphics] kitty_transmit` from the config, else `auto`: shared memory if the terminal can read it, else direct).
@@ -537,6 +554,59 @@ failed to open; the reason is printed before the game starts), or `audio lost`
 battery save it also shows what the save is, e.g. `save battery RAM 8K` (NES)
 or `save SRAM 32K (from mGBA's game table)` (GBA, with how the type was
 chosen).
+
+## PlayStation
+
+Beetle PSX (software renderer, interpreter CPU) plays discs with the digital
+pad only: no analog sticks, no L3/R3. It is built for games like Final
+Fantasy VII that need nothing more.
+
+The pad, on the same hand-picked keys as the other consoles (`[bind.ps1]`):
+
+| Button | Keys |
+|---|---|
+| D-pad | Arrows / WASD |
+| Cross | Z / J |
+| Circle | X / K |
+| Square | U |
+| Triangle | I |
+| L1 | Y / C |
+| R1 | O / V |
+| L2 | 7 / F |
+| R2 | 9 / G |
+| Start | Enter |
+| Select | Space / Backspace / Shift |
+
+**BIOS.** Not included, and not optional: the console won't boot without
+one. `emuneko load FILE_OR_FOLDER` installs any argument that is exactly
+512 KiB without a ROM extension (or each such file in a folder) into
+`~/.emuneko/roms/ps1/bios/`, named by the version in its header
+(`psx-v3.0-na-19961118.bin`); nothing is overwritten, and a refused file
+says why. `emuneko list` shows the BIOS installed per region. Each game
+boots with the best BIOS of the region the core asks for (v3.0 first, then
+the newest); a missing one is an error naming the region and what you have.
+`--bios PATH` uses that file for its region instead. The boot animation
+plays; emuneko doesn't skip it.
+
+**Discs.** `.cue` (with its `.bin` files), `.chd`, `.pbp` and `.m3u`
+playlists. `emuneko load` takes several `.cue`s as one multi-disc game (or a
+playlist), keeps them in the game's folder and writes a `rom.m3u` in disc
+order; library discovery stays read-only, and `emuneko tidy` is the only
+cleanup. A game passed by path (`emuneko game.cue`) is played detached, like
+a ROM.
+
+**Changing discs.** `F6` (`next_disc` under `[commands]`) opens the tray, and
+half a second later closes it on the next disc, wrapping around; the status
+line shows `disc 2/3`. `--disc N` starts on disc N (from 1) and is ignored
+when restoring a snapshot, since the snapshot holds its own disc.
+
+**Saves.** Memory card 1 is the game's save (`save.sav`, as for the other
+consoles, `memory card` in the status line); card 2 is off. Snapshots
+carry the disc in the drive, the card and everything else.
+
+The libretro layer, option table and test notes are in
+[docs/plans/ps1-beetle-psx.md](docs/plans/ps1-beetle-psx.md). Set
+`EMUNEKO_PS1_BIOS=path/to/bios.bin` to run the BIOS-dependent core tests.
 
 ## Battery saves
 
@@ -962,6 +1032,12 @@ public release or any commercial use: ship builds without the `snes`
 feature, or get permission. Its unmodified source is the git submodule
 `crates/snes9x-sys/snes9x` (tag 1.63), built with its own libretro frontend
 (`libretro/libretro.cpp`) and `filter/snes_ntsc.c` (LGPL-2.1, by Shay Green).
+
+PlayStation emulation uses
+[Beetle PSX](https://github.com/libretro/beetle-psx-libretro) (a Mednafen
+fork), licensed GPL-2.0, whose unmodified source is the git submodule
+`crates/beetle-psx-sys/beetle-psx`; binaries built with the `ps1` feature
+contain GPL-2.0 code. No BIOS is distributed.
 
 NES emulation uses
 [tetanes-core](https://github.com/lukexor/tetanes) (MIT/Apache-2.0).

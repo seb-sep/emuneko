@@ -1,6 +1,6 @@
 # Plan: PS1 support with Beetle PSX (part 3)
 
-Status: steps 1 to 5 are done (see "Progress" at the end); the rest is plan only. Depends on
+Status: steps 1 to 6 are done (see "Progress" at the end); the rest is plan only. Depends on
 [`libretro-scaffolding.md`](libretro-scaffolding.md) (parts 1 and 2) being
 done: `libretro-build`, `libretro-sys` and the generic
 `LibretroFrontend<K>`.
@@ -395,3 +395,12 @@ Differences from 3e:
 - The memory card was already done in step 2 (`Battery`).
 - Tests use generated blank discs of different lengths in an m3u. A real
   multi-disc game is still step 8.
+
+### Step 6 as built
+
+- README: a PlayStation section (pad keys, BIOS install and region choice,
+  discs and `.m3u` playlists, `F6` and `--disc`, memory card), the `ps1`
+  build requirements, `--bios` and `--disc` in the options, the layout
+  tree, and Beetle PSX's GPL-2.0 license note. `next_disc` is in the
+  hotkey line; `config.example.toml` got it in step 5 and `[bind.ps1]` in
+  step 3.
