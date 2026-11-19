@@ -4,3 +4,6 @@
 [submodule "crates/snes9x-sys/snes9x"]
 	path = crates/snes9x-sys/snes9x
 	url = https://github.com/snes9xgit/snes9x.git
+[submodule "crates/beetle-psx-sys/beetle-psx"]
+	path = crates/beetle-psx-sys/beetle-psx
+	url = https://github.com/libretro/beetle-psx-libretro.git

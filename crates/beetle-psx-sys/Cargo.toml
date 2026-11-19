@@ -1,0 +1,15 @@
+[package]
+name = "beetle-psx-sys"
+version = "0.1.0"
+edition = "2021"
+links = "beetle_psx"
+# Beetle PSX (Mednafen's PSX module) is GPLv2.
+license = "GPL-2.0-or-later"
+description = "Beetle PSX's libretro core, built from source as a static library, with its API prefixed"
+publish = false
+
+[dependencies]
+libretro-sys = { path = "../libretro-sys" }
+
+[build-dependencies]
+libretro-build = { path = "../libretro-build" }

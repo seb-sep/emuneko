@@ -43,6 +43,7 @@ members = [
     "crates/emuneko-core",
     "crates/mgba-sys",
     "crates/snes9x-sys",
+    "crates/beetle-psx-sys",
     "crates/libretro-sys",
     "crates/libretro-build",
     "crates/libretro-fake",
