@@ -1,6 +1,6 @@
 # Plan: PS1 support with Beetle PSX (part 3)
 
-Status: steps 1 and 2 are done (see "Progress" at the end); the rest is plan only. Depends on
+Status: steps 1 to 3 are done (see "Progress" at the end); the rest is plan only. Depends on
 [`libretro-scaffolding.md`](libretro-scaffolding.md) (parts 1 and 2) being
 done: `libretro-build`, `libretro-sys` and the generic
 `LibretroFrontend<K>`.
@@ -337,3 +337,22 @@ changed in this plan:
   to Beetle as `scph5501.bin`) and skip without it; they boot a blank
   disc made in a temp dir. `EMUNEKO_PS1_GAME` runs a real disc.
 - Beetle's `retro_base_directory` global is renamed too (`extra_renames`).
+
+### Step 3 as built
+
+- `Console::Ps1` (`ps1`, `PS1`; `.cue`, `.m3u`, `.chd`, `.pbp`, not `.bin`)
+  with `Console::is_disc()`. A disc `Rom` has `file: Some(path)` and empty
+  `data`, so the web app's `Rom` use is unchanged; the web app refuses discs
+  and has no PS1 pad.
+- `emuneko_core::disc`: `.m3u`/`.cue` parsing (entries that leave the folder
+  are refused), `(Disc N)` grouping, and the snapshot fingerprint (each
+  `.cue` text, every file's size, the first 16 sectors of each file; not the
+  names or the `.m3u`), stored in the existing `rom_crc32` and `rom_size`.
+- Library: `rom.m3u` per game; `Library::import_discs` copies every disc and
+  track, refuses a missing track or two different files with one name, and
+  cleans up its own folder on failure. Hand-made folders are read-only until
+  `emuneko tidy` writes their `rom.m3u` (a lone disc plays as it is before
+  that). `Library::games()` skips `ps1/bios`.
+- `emuneko load` groups disc files by tag; untagged files are one game.
+  `--name` works when the files form one game.
+- Until step 4, the system dir is `<library>/ps1/bios`, used as is.

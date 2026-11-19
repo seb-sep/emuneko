@@ -141,7 +141,7 @@ mod tests {
         assert!(
             e.contains("unknown console `genesis`")
                 && e.contains("line 2")
-                && e.contains("`nes`, `gba`, `snes`"),
+                && e.contains("`nes`, `gba`, `snes`, `ps1`"),
             "{e}"
         );
     }

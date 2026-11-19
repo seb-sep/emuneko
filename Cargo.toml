@@ -27,7 +27,7 @@ serde_json = "1.0.154"
 [dev-dependencies]
 
 [features]
-default = ["nes", "gba", "snes"]
+default = ["nes", "gba", "snes", "ps1"]
 # NES support via tetanes.
 nes = ["emuneko-core/nes"]
 # Game Boy Advance support via mGBA, built from source (needs cmake, a C
@@ -37,6 +37,9 @@ gba = ["emuneko-core/gba"]
 # (needs a C++17 compiler and libclang; see README). Snes9x is licensed for
 # non-commercial use only.
 snes = ["emuneko-core/snes"]
+# PlayStation support via Beetle PSX's libretro core, built from source
+# (needs a C compiler and libclang). Needs a PS1 BIOS you provide.
+ps1 = ["emuneko-core/ps1"]
 
 [workspace]
 members = [

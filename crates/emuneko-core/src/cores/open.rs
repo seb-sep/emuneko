@@ -21,6 +21,9 @@ pub struct Options {
     pub ntsc: bool,
     /// GBA: boot this BIOS image instead of mGBA's built-in HLE BIOS.
     pub bios: Option<PathBuf>,
+    /// PS1: the directory holding the PlayStation BIOS under the names
+    /// the core looks for (`scph5501.bin`, ...).
+    pub system_dir: Option<PathBuf>,
 }
 
 impl Options {
@@ -57,6 +60,7 @@ pub fn open<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Re
         Console::Nes => nes(rom, battery, opts, f),
         Console::Gba => gba(rom, battery, opts, f),
         Console::Snes => snes(rom, battery, opts, f),
+        Console::Ps1 => ps1(rom, battery, opts, f),
     }
 }
 
@@ -83,6 +87,19 @@ fn snes<F: WithCore>(rom: Rom, battery: Battery, _: &Options, f: F) -> Result<F:
     f.with(core)
 }
 
+#[cfg(feature = "ps1")]
+fn ps1<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<F::Output> {
+    let Some(system_dir) = opts.system_dir.clone() else {
+        bail!("{} needs a PlayStation BIOS, and none was given", rom.name);
+    };
+    let Some(file) = rom.file.as_deref() else {
+        bail!("{} isn't a file on disk, which discs must be", rom.name);
+    };
+    let core = super::ps1::Ps1Core::load(file, battery, super::ps1::Ps1Options { system_dir })
+        .map_err(|e| e.context(format!("loading PS1 game {}", rom.name)))?;
+    f.with(core)
+}
+
 #[cfg(not(feature = "nes"))]
 fn nes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
     left_out(&rom, "nes")
@@ -98,7 +115,12 @@ fn snes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Outpu
     left_out(&rom, "snes")
 }
 
-#[cfg(not(all(feature = "nes", feature = "gba", feature = "snes")))]
+#[cfg(not(feature = "ps1"))]
+fn ps1<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
+    left_out(&rom, "ps1")
+}
+
+#[cfg(not(all(feature = "nes", feature = "gba", feature = "snes", feature = "ps1")))]
 fn left_out<T>(rom: &Rom, feature: &str) -> Result<T> {
     bail!(
         "{} is a{} {} ROM, but this emuneko was built without {} support \
@@ -116,6 +138,7 @@ pub fn supported(console: Console) -> bool {
         Console::Nes => cfg!(feature = "nes"),
         Console::Gba => cfg!(feature = "gba"),
         Console::Snes => cfg!(feature = "snes"),
+        Console::Ps1 => cfg!(feature = "ps1"),
     }
 }
 

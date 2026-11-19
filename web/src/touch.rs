@@ -85,6 +85,9 @@ pub fn layout(console: Console) -> &'static Layout {
         Console::Nes => &NES,
         Console::Gba => &GBA,
         Console::Snes => &SNES,
+        // Discs can't be opened here (`rom::from_bytes` refuses them), so
+        // no game ever asks for this pad.
+        Console::Ps1 => unreachable!("the web app has no PS1 core"),
     }
 }
 
@@ -94,7 +97,7 @@ pub fn before_load() -> &'static Layout {
     let c = Console::ALL
         .iter()
         .copied()
-        .find(|&c| emuneko_core::cores::supported(c))
+        .find(|&c| !c.is_disc() && emuneko_core::cores::supported(c))
         .unwrap_or(Console::ALL[0]);
     layout(c)
 }
@@ -338,7 +341,8 @@ mod tests {
 
     #[test]
     fn every_console_has_a_full_pad() {
-        for c in Console::ALL {
+        // Disc consoles (PS1) can't run in the browser, so have no pad.
+        for c in Console::ALL.iter().filter(|c| !c.is_disc()) {
             c.with_buttons(Covers);
         }
     }

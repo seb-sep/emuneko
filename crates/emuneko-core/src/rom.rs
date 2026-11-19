@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::cores::gba::GbaButton;
 use crate::cores::nes::NesButton;
+use crate::cores::ps1::Ps1Button;
 use crate::cores::snes::SnesButton;
 use crate::named::{Named, named_enum};
 use crate::pad::PadButton;
@@ -26,6 +27,8 @@ named_enum! {
         Gba = "gba",
         /// Super Nintendo / Super Famicom (.sfc, .smc).
         Snes = "snes",
+        /// Sony PlayStation (.cue, .m3u, .chd, .pbp).
+        Ps1 = "ps1",
     }
 }
 
@@ -36,7 +39,14 @@ impl Console {
             Console::Nes => "NES",
             Console::Gba => "GBA",
             Console::Snes => "SNES",
+            Console::Ps1 => "PS1",
         }
+    }
+
+    /// Whether games are discs: several files, played from where they
+    /// are, not a ROM image read into memory.
+    pub fn is_disc(self) -> bool {
+        self == Console::Ps1
     }
 
     /// The console's folder in the library (`~/.emuneko/roms/<dir>`).
@@ -49,6 +59,7 @@ impl Console {
         match self {
             Console::Nes | Console::Gba => self.name(),
             Console::Snes => "sfc",
+            Console::Ps1 => "m3u",
         }
     }
 
@@ -59,6 +70,8 @@ impl Console {
             "nes" => Some(Console::Nes),
             "gba" | "agb" => Some(Console::Gba),
             "sfc" | "smc" => Some(Console::Snes),
+            // Not `.bin`: that's a track, named by a `.cue`.
+            "cue" | "m3u" | "chd" | "pbp" => Some(Console::Ps1),
             _ => None,
         }
     }
@@ -69,6 +82,7 @@ impl Console {
             Console::Nes => f.with::<NesButton>(self),
             Console::Gba => f.with::<GbaButton>(self),
             Console::Snes => f.with::<SnesButton>(self),
+            Console::Ps1 => f.with::<Ps1Button>(self),
         }
     }
 }
@@ -84,10 +98,12 @@ pub trait WithButtons {
 /// A ROM image ready for a core.
 pub struct Rom {
     pub console: Console,
-    /// The ROM file itself, if it isn't inside an archive.
+    /// The ROM file itself, if it isn't inside an archive. For a disc
+    /// game (see [`Console::is_disc`]) the `.cue`, `.chd`, `.pbp` or `.m3u`.
     pub file: Option<PathBuf>,
     /// File name of the ROM (the zip entry's name for zips).
     pub name: String,
+    /// The ROM's bytes; empty for a disc game, which stays on disk.
     pub data: Vec<u8>,
 }
 
@@ -103,6 +119,16 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let console = force.or(Console::from_file_name(&name));
+    if console.is_some_and(Console::is_disc) {
+        ensure!(path.is_file(), "reading {}: not a file", path.display());
+        return Ok(Rom {
+            console: console.expect("checked"),
+            file: Some(path.to_path_buf()),
+            name,
+            data: Vec::new(),
+        });
+    }
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let label = path.display().to_string();
     let mut rom = identify(
@@ -110,7 +136,7 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         name,
         data,
         force,
-        " (or pass --console nes|gba|snes)",
+        " (or pass --console nes|gba|snes|ps1)",
         false,
     )?;
     if !rom.from_zip {
@@ -123,6 +149,9 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
 /// browser), named `name`: by extension, then by header for an unknown
 /// one. A `.zip` is opened and its first ROM taken.
 pub fn from_bytes(name: &str, data: Vec<u8>, force: Option<Console>) -> Result<Rom> {
+    if force.or(Console::from_file_name(name)).is_some_and(Console::is_disc) {
+        bail!("{name}: disc games can't be played from memory (the terminal app has PS1)");
+    }
     Ok(identify(name, name.to_owned(), data, force, "", true)?.rom)
 }
 
@@ -166,6 +195,7 @@ fn identify(
             .entries
             .iter()
             .find(|e| match (force, Console::from_file_name(&e.name)) {
+                (_, Some(c)) if c.is_disc() => false,
                 (Some(f), Some(c)) => f == c,
                 (None, Some(_)) => true,
                 (_, None) => false,
@@ -177,6 +207,7 @@ fn identify(
                     Some(Console::Nes) => ".nes",
                     Some(Console::Gba) => ".gba",
                     Some(Console::Snes) => ".sfc or .smc",
+                    Some(Console::Ps1) => "cartridge",
                     None => ".nes, .gba, .sfc or .smc",
                 },
                 if names.is_empty() {
@@ -209,7 +240,7 @@ fn identify(
     let Some(console) = found else {
         bail!(
             "can't tell which console {label} is for: \
-             expected a .nes, .gba, .sfc, .smc or .zip file{hint}"
+             expected a .nes, .gba, .sfc, .smc, .cue, .m3u, .chd, .pbp or .zip file{hint}"
         );
     };
     let mut data = data;

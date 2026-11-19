@@ -25,6 +25,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use emuneko_core::disc;
 use emuneko_core::named::Named;
 use emuneko_core::rom::{self, Console, Rom};
 use emuneko_core::saves::file::write_atomic;
@@ -36,6 +37,8 @@ const META: &str = "game.toml";
 const ROM_STEM: &str = "rom";
 /// The battery save in each game folder.
 const SAVE: &str = "save.sav";
+/// In a disc console's folder, the folder holding its BIOS: not a game.
+const BIOS_DIR: &str = "bios";
 /// The snapshots folder in each game folder.
 const SNAPSHOTS: &str = "snapshots";
 /// How a snapshot's time is written in its file name: UTC, sortable, no
@@ -211,17 +214,21 @@ pub fn new_snapshot_path(dir: &Path, at: jiff::Timestamp) -> PathBuf {
 pub struct Plan {
     /// Files to rename, `(from, to)`.
     pub renames: Vec<(PathBuf, PathBuf)>,
+    /// Files to create, `(path, text)`: the `rom.m3u` of a hand-made disc
+    /// folder.
+    pub writes: Vec<(PathBuf, String)>,
     /// `game.toml` still has the `name` and `rom` it used to, to drop.
     pub meta: bool,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.renames.is_empty() && !self.meta
+        self.renames.is_empty() && self.writes.is_empty() && !self.meta
     }
 }
 
 /// What [`Library::import`] did.
+#[derive(Debug)]
 pub struct Imported {
     pub game: Game,
     /// `false`: the ROM was already in the library.
@@ -267,6 +274,7 @@ impl Library {
             for entry in entries {
                 let path = entry?.path();
                 if path.is_dir()
+                    && !(console.is_disc() && path.file_name().is_some_and(|n| n == BIOS_DIR))
                     && let Some(g) = read_game(console, &path)?
                 {
                     games.push(g);
@@ -279,6 +287,11 @@ impl Library {
 
     /// The library's copy of `rom`, if it has one.
     pub fn find_rom(&self, rom: &Rom) -> Result<Option<Game>> {
+        ensure!(
+            !rom.console.is_disc(),
+            "{} is a disc game; those go in with `import_discs`",
+            rom.name
+        );
         let id = (crc32(&rom.data), rom.data.len() as u64);
         for g in self
             .games()?
@@ -309,6 +322,11 @@ impl Library {
     /// name; an error if another game already has it) instead of after the
     /// ROM's file. A ROM already in the library keeps its name.
     pub fn import_as(&self, rom: &Rom, source: &Path, name: Option<&str>) -> Result<Imported> {
+        ensure!(
+            !rom.console.is_disc(),
+            "{} is a disc game; those go in with `import_discs`",
+            rom.name
+        );
         if let Some(game) = self.find_rom(rom)? {
             return Ok(Imported {
                 game,
@@ -316,34 +334,7 @@ impl Library {
                 copied_save: None,
             });
         }
-        let console_dir = self.console_dir(rom.console);
-        let base = match name {
-            Some(n) => {
-                let safe = safe_name(n);
-                ensure!(!safe.is_empty(), "{n:?} can't be a game name");
-                let dir = console_dir.join(&safe);
-                ensure!(
-                    !dir.exists(),
-                    "another {} game is already named {safe:?} ({})",
-                    rom.console.dir_name(),
-                    dir.display()
-                );
-                safe
-            }
-            None => game_name(rom, source),
-        };
-        let (name, dir) = (1..)
-            .map(|n| {
-                let name = if n == 1 {
-                    base.clone()
-                } else {
-                    format!("{base} ({n})")
-                };
-                let dir = console_dir.join(&name);
-                (name, dir)
-            })
-            .find(|(_, dir)| !dir.exists())
-            .expect("some suffix is free");
+        let (name, dir) = self.new_game_dir(rom.console, name, game_name(rom, source))?;
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let rom_path = dir.join(format!("{ROM_STEM}.{}", rom.console.extension()));
         write_atomic(&rom_path, &rom.data)
@@ -383,6 +374,186 @@ impl Library {
         })
     }
 
+    /// A folder for a new game: `name` if given (an error if taken), else
+    /// `default`, with ` (2)`, ` (3)`... after it until one is free.
+    fn new_game_dir(
+        &self,
+        console: Console,
+        name: Option<&str>,
+        default: String,
+    ) -> Result<(String, PathBuf)> {
+        let console_dir = self.console_dir(console);
+        let base = match name {
+            Some(n) => {
+                let safe = safe_name(n);
+                ensure!(!safe.is_empty(), "{n:?} can't be a game name");
+                let dir = console_dir.join(&safe);
+                ensure!(
+                    !dir.exists(),
+                    "another {} game is already named {safe:?} ({})",
+                    console.dir_name(),
+                    dir.display()
+                );
+                safe
+            }
+            None => default,
+        };
+        Ok((1..)
+            .map(|n| {
+                let name = if n == 1 {
+                    base.clone()
+                } else {
+                    format!("{base} ({n})")
+                };
+                let dir = console_dir.join(&name);
+                (name, dir)
+            })
+            .find(|(_, dir)| !dir.exists())
+            .expect("some suffix is free"))
+    }
+
+    /// Add a disc game to the library: `files` are its discs in order (each
+    /// a `.cue`, `.chd` or `.pbp`), or the one `.m3u` listing them. Every
+    /// file each needs comes along (a `.cue`'s tracks) under its own name,
+    /// and `rom.m3u` lists the discs. Already there (same discs, whatever
+    /// the file names) is a no-op. A missing track is an error before
+    /// anything is written. Named `name`, else `default_name`.
+    pub fn import_discs(
+        &self,
+        files: &[PathBuf],
+        name: Option<&str>,
+        default_name: &str,
+    ) -> Result<Imported> {
+        ensure!(!files.is_empty(), "no disc files given");
+        // (disc, where its image goes, relative to the game's folder)
+        let mut discs: Vec<(disc::Disc, PathBuf)> = Vec::new();
+        if let [one] = files
+            && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"))
+        {
+            let base = one.parent().unwrap_or(Path::new("."));
+            for entry in disc::m3u_entries(one)? {
+                discs.push((disc::Disc::read(&base.join(&entry))?, entry));
+            }
+        } else {
+            for f in files {
+                ensure!(
+                    !f.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u")),
+                    "{}: an .m3u is a game by itself; load it on its own",
+                    f.display()
+                );
+                let rel = PathBuf::from(f.file_name().context("a disc file has a name")?);
+                discs.push((disc::Disc::read(f)?, rel));
+            }
+        }
+        let all: Vec<disc::Disc> = discs
+            .iter()
+            .map(|(d, _)| disc::Disc {
+                image: d.image.clone(),
+                tracks: d.tracks.clone(),
+            })
+            .collect();
+        let id = disc::fingerprint_discs(&all)?;
+        if let Some(game) = self.find_disc_game(id)? {
+            return Ok(Imported {
+                game,
+                added: false,
+                copied_save: None,
+            });
+        }
+        // Every file and where it goes; one place can't be two files.
+        let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (d, rel) in &discs {
+            let from_dir = d.image.parent().unwrap_or(Path::new("."));
+            let to_dir = rel.parent().unwrap_or(Path::new(""));
+            let mut put = |from: &Path, to: PathBuf| -> Result<()> {
+                let canon = from.canonicalize().unwrap_or_else(|_| from.to_path_buf());
+                match copies.iter().find(|(_, t)| *t == to) {
+                    Some((f, _)) if *f == canon => {}
+                    Some(_) => bail!(
+                        "two different files would both be {} in the game's folder; \
+                         rename one of them",
+                        to.display()
+                    ),
+                    None => copies.push((canon, to)),
+                }
+                Ok(())
+            };
+            put(&d.image, rel.clone())?;
+            for t in &d.tracks {
+                let tail = t.strip_prefix(from_dir).context("a track is beside its cue")?;
+                put(t, to_dir.join(tail))?;
+            }
+        }
+        let console = Console::Ps1;
+        let (name, dir) =
+            self.new_game_dir(console, name, {
+                let n = safe_name(default_name);
+                if n.is_empty() { "game".into() } else { n }
+            })?;
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let done = (|| -> Result<Game> {
+            for (from, to) in &copies {
+                let to = dir.join(to);
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(from, &to)
+                    .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+            }
+            let rom_path = dir.join(format!("{ROM_STEM}.{}", console.extension()));
+            write_atomic(&rom_path, m3u_text(discs.iter().map(|(_, r)| r.as_path())).as_bytes())
+                .with_context(|| format!("writing {}", rom_path.display()))?;
+            let meta = Meta {
+                crc32: format!("{:08x}", id.0),
+                size: id.1,
+                source: files
+                    .first()
+                    .and_then(|f| f.canonicalize().ok())
+                    .map(|p| p.display().to_string()),
+                rom: None,
+                name: None,
+            };
+            let meta_path = dir.join(META);
+            write_atomic(&meta_path, toml::to_string(&meta)?.as_bytes())
+                .with_context(|| format!("writing {}", meta_path.display()))?;
+            Ok(Game {
+                console,
+                name: name.clone(),
+                save: dir.join(SAVE),
+                dir: dir.clone(),
+                rom: rom_path,
+                id: Some(id),
+                plan: Plan::default(),
+            })
+        })();
+        match done {
+            Ok(game) => Ok(Imported {
+                game,
+                added: true,
+                copied_save: None,
+            }),
+            Err(e) => {
+                // Our own, new folder: leave no half-copied game behind.
+                let _ = fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// The PS1 game with this fingerprint, if the library has one.
+    fn find_disc_game(&self, id: (u32, u64)) -> Result<Option<Game>> {
+        for g in self.games()?.into_iter().filter(|g| g.console.is_disc()) {
+            let gid = match g.id {
+                Some(gid) => Some(gid),
+                None => disc::fingerprint(&g.rom).ok(),
+            };
+            if gid == Some(id) {
+                return Ok(Some(g));
+            }
+        }
+        Ok(None)
+    }
+
     /// Move every game folder that isn't on the fixed names onto them, as
     /// [`Game::plan`] says (nothing if `dry_run`). Returns the games that
     /// weren't, as they were. Nothing is ever overwritten.
@@ -405,6 +576,15 @@ impl Library {
                 );
                 fs::rename(from, to)
                     .with_context(|| format!("renaming {} to {}", from.display(), to.display()))?;
+            }
+            for (path, text) in &g.plan.writes {
+                ensure!(
+                    !path.exists(),
+                    "not writing {}: that's already there",
+                    path.display()
+                );
+                write_atomic(path, text.as_bytes())
+                    .with_context(|| format!("writing {}", path.display()))?;
             }
             if g.plan.meta {
                 let path = g.dir.join(META);
@@ -526,6 +706,9 @@ fn locate(
     folder: &str,
     meta: Option<&Meta>,
 ) -> Result<Option<(PathBuf, PathBuf, Plan)>> {
+    if console.is_disc() {
+        return locate_disc(dir);
+    }
     let is_rom = |p: &Path| {
         p.is_file()
             && p.file_name()
@@ -567,6 +750,75 @@ fn locate(
         save
     };
     Ok(Some((old, save, plan)))
+}
+
+/// [`locate`] for a disc game. `rom.m3u` is the game. Without one: the one
+/// `.m3u` there (tidying renames it), else the discs there (`.cue`s, else
+/// `.chd`s, else `.pbp`s, by name), which tidying lists in a new `rom.m3u`;
+/// until then a lone disc plays as it is, and several don't (there's no
+/// playlist to play).
+fn locate_disc(dir: &Path) -> Result<Option<(PathBuf, PathBuf, Plan)>> {
+    let m3u = dir.join(format!("{ROM_STEM}.m3u"));
+    let save = dir.join(SAVE);
+    if m3u.is_file() {
+        return Ok(Some((m3u, save, Plan::default())));
+    }
+    let files: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .collect();
+    let with_ext = |ext: &str| {
+        let mut v: Vec<PathBuf> = files
+            .iter()
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            })
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    };
+    let mut plan = Plan::default();
+    let lists = with_ext("m3u");
+    if let [one] = lists.as_slice() {
+        plan.renames.push((one.clone(), m3u));
+        return Ok(Some((one.clone(), save, plan)));
+    }
+    if !lists.is_empty() {
+        return Ok(None);
+    }
+    let Some(images) = ["cue", "chd", "pbp"]
+        .iter()
+        .map(|e| with_ext(e))
+        .find(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
+    let names: Vec<&Path> = images
+        .iter()
+        .filter_map(|p| p.file_name().map(Path::new))
+        .collect();
+    plan.writes.push((m3u.clone(), m3u_text(names.iter().copied())));
+    let rom = if let [one] = images.as_slice() {
+        one.clone()
+    } else {
+        m3u
+    };
+    Ok(Some((rom, save, plan)))
+}
+
+/// The text of a `rom.m3u` listing `discs`, one per line.
+fn m3u_text<'a>(discs: impl Iterator<Item = &'a Path>) -> String {
+    discs
+        .map(|d| {
+            let parts: Vec<String> = d
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            parts.join("/") + "\n"
+        })
+        .collect()
 }
 
 /// The name for a ROM read from `source`: the ROM's file name (the zip
@@ -1068,4 +1320,121 @@ mod tests {
         let h = SystemTime::now() - std::time::Duration::from_secs(3 * 3600 + 5);
         assert_eq!(ago(h), "3 h ago");
     }
+
+    /// A fake disc: a `.cue` naming `<stem>.bin`, with `fill` as its bytes.
+    fn fake_disc(dir: &Path, stem: &str, fill: u8) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(format!("{stem}.bin")), vec![fill; 40_000]).unwrap();
+        let cue = dir.join(format!("{stem}.cue"));
+        fs::write(
+            &cue,
+            format!("FILE \"{stem}.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"),
+        )
+        .unwrap();
+        cue
+    }
+
+    #[test]
+    fn disc_games_import_with_every_disc_and_a_playlist() {
+        let d = tmpdir("discs");
+        let lib = Library::at(d.join("roms"));
+        let src = d.join("src");
+        let discs = [
+            fake_disc(&src, "FF7 (Disc 1)", 1),
+            fake_disc(&src, "FF7 (Disc 2)", 2),
+        ];
+        let jobs = emuneko_core::disc::group(&discs).unwrap();
+        assert_eq!(jobs.len(), 1);
+        let i = lib.import_discs(&jobs[0].files, None, &jobs[0].name).unwrap();
+        assert!(i.added);
+        assert_eq!(i.game.name, "FF7");
+        assert_eq!(i.game.console, Console::Ps1);
+        let m3u = fs::read_to_string(&i.game.rom).unwrap();
+        assert_eq!(m3u, "FF7 (Disc 1).cue\nFF7 (Disc 2).cue\n");
+        assert!(i.game.dir.join("FF7 (Disc 2).bin").is_file());
+        assert!(i.game.dir.join(META).is_file());
+        // Found again by what's in it, under other names, or as a playlist.
+        let again = fake_disc(&d.join("elsewhere"), "FF7 (Disc 1)", 1);
+        let again2 = fake_disc(&d.join("elsewhere"), "FF7 (Disc 2)", 2);
+        let j = lib.import_discs(&[again, again2], Some("other"), "x").unwrap();
+        assert!(!j.added);
+        assert_eq!(j.game.name, "FF7");
+        // Different contents are a different game, named by --name.
+        let other = fake_disc(&d.join("o"), "Other", 9);
+        let k = lib.import_discs(&[other], Some("My Game"), "Other").unwrap();
+        assert!(k.added && k.game.name == "My Game");
+        assert_eq!(lib.games().unwrap().len(), 2);
+        assert_eq!(lib.lookup("ff7", None).unwrap().rom, i.game.rom);
+    }
+
+    #[test]
+    fn a_missing_track_adds_nothing() {
+        let d = tmpdir("discs-missing");
+        let lib = Library::at(d.join("roms"));
+        let cue = fake_disc(&d.join("src"), "Game", 3);
+        fs::remove_file(d.join("src/Game.bin")).unwrap();
+        let e = lib.import_discs(&[cue], None, "Game").unwrap_err();
+        assert!(format!("{e:#}").contains("Game.bin"), "{e:#}");
+        assert!(lib.games().unwrap().is_empty());
+        assert!(!d.join("roms/ps1/Game").exists());
+    }
+
+    #[test]
+    fn a_playlist_brings_its_discs() {
+        let d = tmpdir("discs-m3u");
+        let lib = Library::at(d.join("roms"));
+        let src = d.join("src");
+        fake_disc(&src, "A", 1);
+        fake_disc(&src, "B", 2);
+        fs::write(src.join("Game.m3u"), "A.cue\n# comment\n\nB.cue\n").unwrap();
+        let i = lib.import_discs(&[src.join("Game.m3u")], None, "Game").unwrap();
+        assert_eq!(fs::read_to_string(&i.game.rom).unwrap(), "A.cue\nB.cue\n");
+        assert!(i.game.dir.join("B.bin").is_file());
+    }
+
+    #[test]
+    fn two_files_with_one_name_are_refused() {
+        let d = tmpdir("discs-clash");
+        let lib = Library::at(d.join("roms"));
+        let a = fake_disc(&d.join("one"), "Game", 1);
+        let b = fake_disc(&d.join("two"), "Game", 2);
+        let e = lib.import_discs(&[a, b], None, "Game").unwrap_err();
+        assert!(format!("{e:#}").contains("rename one"), "{e:#}");
+    }
+
+    #[test]
+    fn hand_made_disc_folders_are_read_only_until_tidy() {
+        let d = tmpdir("discs-hand");
+        let lib = Library::at(d.join("roms"));
+        let one = d.join("roms/ps1/Solo");
+        let cue = fake_disc(&one, "Solo", 1);
+        let two = d.join("roms/ps1/Pair");
+        fake_disc(&two, "Pair (Disc 2)", 2);
+        fake_disc(&two, "Pair (Disc 1)", 1);
+        fs::create_dir_all(d.join("roms/ps1/bios")).unwrap();
+        fs::write(d.join("roms/ps1/bios/scph1001.bin"), b"x").unwrap();
+        let before = fs::read_dir(&two).unwrap().count();
+        let games = lib.games().unwrap();
+        assert_eq!(games.len(), 2, "bios isn't a game");
+        assert_eq!(fs::read_dir(&two).unwrap().count(), before);
+        let solo = games.iter().find(|g| g.name == "Solo").unwrap();
+        assert_eq!(solo.rom, cue);
+        assert!(!solo.plan().is_empty());
+        let pair = games.iter().find(|g| g.name == "Pair").unwrap();
+        assert_eq!(pair.rom, two.join("rom.m3u"));
+        assert!(!pair.rom.exists());
+        assert_eq!(lib.tidy(true).unwrap().len(), 2);
+        assert!(!two.join("rom.m3u").exists());
+        lib.tidy(false).unwrap();
+        assert_eq!(
+            fs::read_to_string(two.join("rom.m3u")).unwrap(),
+            "Pair (Disc 1).cue\nPair (Disc 2).cue\n"
+        );
+        assert_eq!(
+            fs::read_to_string(one.join("rom.m3u")).unwrap(),
+            "Solo.cue\n"
+        );
+        assert!(lib.games().unwrap().iter().all(|g| g.plan().is_empty()));
+    }
+
 }

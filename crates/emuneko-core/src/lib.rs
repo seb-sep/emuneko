@@ -22,6 +22,7 @@
 //! what GBA needs there.
 
 pub mod cores;
+pub mod disc;
 pub mod named;
 pub mod pad;
 pub mod rom;

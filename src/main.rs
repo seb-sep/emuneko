@@ -72,8 +72,11 @@ struct Cli {
 enum Sub {
     /// Add ROMs (or zips) to the library, ~/.emuneko/roms/<console>/<game>/,
     /// without playing them. A .sav next to a ROM is copied along.
+    /// PlayStation discs (.cue with its .bin tracks, .chd, .pbp, or an .m3u
+    /// listing them) given together are grouped by their `(Disc N)` tags
+    /// into one game each; discs without tags are one game together.
     Load {
-        /// ROM files or zips.
+        /// ROM files or zips, or PlayStation disc files.
         #[arg(required = true, value_name = "ROM")]
         roms: Vec<PathBuf>,
         /// Which console the ROMs are for, instead of guessing from the
@@ -81,7 +84,7 @@ enum Sub {
         #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
         console: Option<rom::Console>,
         /// The game's name (its folder and files, and what `play` matches),
-        /// instead of the ROM's file name. Only with a single ROM.
+        /// instead of the ROM's file name. Only with a single game.
         #[arg(short, long, value_name = "NAME")]
         name: Option<String>,
     },
@@ -344,11 +347,25 @@ struct SnapshotCtx {
 /// memory only, gone on exit). Same for every core: the core only ever
 /// sees the Battery.
 fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>) -> Result<()> {
-    let rom = rom::load(path, args.console)?;
+    let rom = rom::load(path, args.console).map_err(|e| {
+        if path.file_name().is_some_and(|n| n == "rom.m3u") && !path.exists() {
+            anyhow::anyhow!(
+                "{} doesn't exist yet: this game's discs have no playlist; run `emuneko tidy`",
+                path.display()
+            )
+        } else {
+            e
+        }
+    })?;
+    let (rom_crc32, rom_size) = if rom.console.is_disc() {
+        emuneko_core::disc::fingerprint(path)?
+    } else {
+        (library::crc32(&rom.data), rom.data.len() as u64)
+    };
     let snap = SnapshotCtx {
         console: rom.console,
-        rom_crc32: library::crc32(&rom.data),
-        rom_size: rom.data.len() as u64,
+        rom_crc32,
+        rom_size,
         lib,
     };
     let battery = match save {
@@ -358,6 +375,12 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
     let opts = core_api::Options {
         ntsc: args.ntsc,
         bios: args.bios.clone(),
+        // Until BIOS handling: whatever sits in `<library>/ps1/bios`.
+        system_dir: if rom.console.is_disc() {
+            Some(library::Library::open()?.root().join("ps1").join("bios"))
+        } else {
+            None
+        },
     };
     core_api::open(rom, battery, &opts, Start(args, snap))
 }
@@ -426,16 +449,58 @@ fn take_snapshot<C: Core>(core: &mut C, snap: &SnapshotCtx) -> Result<String> {
         .unwrap_or_default())
 }
 
+/// One thing `emuneko load` adds: a ROM file, or the files of one disc game.
+enum Job {
+    Rom(PathBuf),
+    Discs(emuneko_core::disc::Group),
+}
+
+impl Job {
+    fn label(&self) -> String {
+        match self {
+            Job::Rom(p) => p.display().to_string(),
+            Job::Discs(g) => g.files[0].display().to_string(),
+        }
+    }
+}
+
+/// Sort `roms` into [`Job`]s: disc files of a console (by extension, or
+/// `--console`) are grouped into games (see [`emuneko_core::disc::group`]),
+/// anything else is a ROM each.
+fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
+    let mut jobs = Vec::new();
+    let mut discs = Vec::new();
+    for p in roms {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let c = console.or(name.as_deref().and_then(rom::Console::from_file_name));
+        if c.is_some_and(rom::Console::is_disc) {
+            discs.push(p.clone());
+        } else {
+            jobs.push(Job::Rom(p.clone()));
+        }
+    }
+    jobs.extend(emuneko_core::disc::group(&discs)?.into_iter().map(Job::Discs));
+    Ok(jobs)
+}
+
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
+/// Disc files that belong together (`(Disc 1)`, `(Disc 2)`) are one game.
 fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> Result<ExitCode> {
+    let jobs = jobs(roms, console)?;
     anyhow::ensure!(
-        name.is_none() || roms.len() == 1,
-        "--name names one game; load the ROMs one at a time to name each"
+        name.is_none() || jobs.len() == 1,
+        "--name names one game; load the ROMs one at a time (disc files of one game, like `(Disc 1)` and `(Disc 2)`, count as one) to name each"
     );
     let lib = library::Library::open()?;
     let mut failed = false;
-    for path in roms {
-        let done = rom::load(path, console).and_then(|r| lib.import_as(&r, path, name));
+    for job in &jobs {
+        let done = match job {
+            Job::Rom(path) => {
+                rom::load(path, console).and_then(|r| lib.import_as(&r, path, name))
+            }
+            Job::Discs(g) => lib.import_discs(&g.files, name, &g.name),
+        };
+        let path = job.label();
         match done {
             Ok(i) if i.added => {
                 println!(
@@ -444,13 +509,20 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> 
                     i.game.console.dir_name(),
                     i.game.dir.display()
                 );
+                if let Job::Discs(g) = job
+                    && g.files.len() > 1
+                {
+                    println!("  {} discs, in this order:", g.files.len());
+                    for f in &g.files {
+                        println!("    {}", f.display());
+                    }
+                }
                 if let Some(s) = i.copied_save {
                     println!("  with its save, copied from {}", s.display());
                 }
             }
             Ok(i) => println!(
-                "{}: already in the library as {} ({}){}",
-                path.display(),
+                "{path}: already in the library as {} ({}){}",
                 i.game.name,
                 i.game.console.dir_name(),
                 if name.is_some_and(|n| n != i.game.name) {
@@ -460,7 +532,7 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> 
                 }
             ),
             Err(e) => {
-                eprintln!("emuneko: {}: {e:#}", path.display());
+                eprintln!("emuneko: {path}: {e:#}");
                 failed = true;
             }
         }
@@ -613,6 +685,10 @@ fn tidy(dry_run: bool) -> Result<ExitCode> {
         println!("{} {}:", g.console.dir_name(), g.name);
         for (from, to) in &g.plan().renames {
             println!("  {verb} {} → {}", file(from), file(to));
+        }
+        for (to, text) in &g.plan().writes {
+            let verb = if dry_run { "would write" } else { "wrote" };
+            println!("  {verb} {} listing {}", file(to), text.trim().replace('\n', ", "));
         }
         if g.plan().meta {
             let verb = if dry_run { "would drop" } else { "dropped" };
