@@ -12,6 +12,8 @@ use crate::saves::SaveInfo;
 
 pub mod frame;
 pub mod gba;
+#[cfg(feature = "libretro")]
+pub(crate) mod libretro;
 pub mod nes;
 mod open;
 pub mod samples;

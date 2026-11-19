@@ -45,7 +45,8 @@ the browser app in the same build, GBA would come back. Likewise
 console left out is refused with a message saying which feature it needs.
 
 The repo is one cargo workspace: the terminal app at the root, plus
-`crates/emuneko-core`, `crates/mgba-sys`, `crates/snes9x-sys` and `web/`,
+`crates/emuneko-core`, `crates/mgba-sys`, `crates/snes9x-sys`, the libretro
+support crates (`libretro-sys`, `libretro-build`, `libretro-fake`) and `web/`,
 sharing one `Cargo.lock` and `target/`. The first GBA build compiles mGBA
 (~15 s), the first SNES build Snes9x (~1 min; it's built optimized even in
 debug builds).
@@ -93,6 +94,11 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 │   ├── mod.rs         Core trait, VideoSpec (and crop), FrameOutput, status_line
 │   ├── open.rs        open(): the core for a ROM, handed to a WithCore visitor
 │   ├── frame.rs       Frame (strided RGBA8 view), Rect
+│   ├── libretro/      the generic libretro frontend, LibretroFrontend<K>: callbacks, one-game lock, pixel/audio/input, save memory, snapshots, discs; `libretro` feature
+│   │   ├── mod.rs        LibretroCore trait (what a core's module provides), Slot, LibretroFrontend
+│   │   ├── env.rs        the callbacks, generic over the core
+│   │   ├── video.rs      RGB565 / XRGB8888 / 0RGB1555 to RGBA8
+│   │   └── tests.rs      against crates/libretro-fake
 │   ├── samples.rs     Samples (f32 PCM), AudioFormat, Channels
 │   ├── nes/
 │   │   ├── mod.rs        NesButton
@@ -105,7 +111,7 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 │   │   └── tests_roms.rs save tests driven by tests/roms/saves
 │   └── snes/
 │       ├── mod.rs        SnesButton
-│       └── snes9x.rs     SnesCore (Snes9x's libretro API behind the Core trait), `snes` feature
+│       └── snes9x.rs     Snes9x: its LibretroCore impl, and SnesCore = LibretroFrontend<Snes9x>, `snes` feature
 ├── pad.rs             PadButton trait, PadState
 ├── saves/
 │   ├── mod.rs         Battery (save memory ↔ store, change check, errors), SaveStore, Settle
@@ -119,7 +125,11 @@ crates/emuneko-core/src/   (no terminal, audio device or browser code)
 ├── snapshot.rs        .ens snapshot files: header (console, emulator, ROM) + the core's state
 └── named.rs           Named trait + named_enum!: config/CLI enums documented by their /// comments
 crates/mgba-sys/       mGBA built with cmake (static) + bindgen, for the host or wasm (plus its browser glue); `mgba/` is the submodule
-crates/snes9x-sys/     Snes9x's core + libretro frontend built with cc (static) + bindgen, native only; `snes9x/` is the submodule
+crates/snes9x-sys/     Snes9x's core + libretro frontend built with cc (static), its libretro symbols prefixed `snes9x_`, native only; `snes9x/` is the submodule
+crates/libretro-sys/   libretro.h's types and constants (bindgen, vendored header) and RetroApi, one core's entry points; native only
+crates/libretro-build/ build.rs helper for a libretro core's -sys crate: compiles it with its symbols prefixed and generates the matching Rust declarations
+crates/libretro-fake/  a tiny libretro core built three times (different prefixes), to test the generic frontend and that several cores link side by side
+tools/check-core-symbols.sh  fails if two libretro core archives define the same global symbol (run in CI)
 src/                   the terminal app
 ├── main.rs            CLI, run loop and --dump, generic over any Core
 ├── cli.rs             `emuneko config validate|show|guide|init|edit`
@@ -609,7 +619,13 @@ Like the NES, Snes9x doesn't say when a game has finished saving, so
 core writes again when it closes. A cart without SRAM has no save.
 
 Snes9x keeps the console in C++ globals and libretro's callbacks carry no
-context, so there's one SNES per process (the terminal only ever runs one).
+context, so there's one SNES per process (the terminal only ever runs one;
+the libretro frontend in `cores/libretro` enforces it per core). Its libretro
+symbols are prefixed `snes9x_` when it's built, so other libretro cores can
+be linked in beside it; `tools/check-core-symbols.sh` checks that nothing
+else collides. `EMUNEKO_RETRO_LOG=1` prints the cores' warnings and errors
+and the environment requests we decline, to stderr (`EMUNEKO_SNES9X_LOG`
+still works for Snes9x's own).
 Video comes out of its libretro frontend at 256×224 with overscan cropped,
 or 512 wide in the hi-res modes and 448 tall interlaced, and can change size
 between frames; both renderers show those at the normal picture's aspect

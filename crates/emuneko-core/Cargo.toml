@@ -14,6 +14,11 @@ serde_json = "1.0.154"
 tetanes-core = { version = "0.17", optional = true }
 mgba-sys = { path = "../mgba-sys", optional = true }
 snes9x-sys = { path = "../snes9x-sys", optional = true }
+libretro-sys = { path = "../libretro-sys", optional = true }
+
+[dev-dependencies]
+# Three tiny libretro cores for testing the generic libretro frontend.
+libretro-fake = { path = "../libretro-fake" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libc = "0.2.191"
@@ -28,4 +33,7 @@ gba = ["dep:mgba-sys"]
 # The SNES via Snes9x's libretro core, built from source (see
 # crates/snes9x-sys); native only, and non-commercial use only (Snes9x's
 # license). The button enum is always there.
-snes = ["dep:snes9x-sys"]
+snes = ["dep:snes9x-sys", "libretro"]
+# The generic libretro frontend (cores/libretro), for the libretro cores:
+# snes, and later the PS1.
+libretro = ["dep:libretro-sys"]
