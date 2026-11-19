@@ -25,6 +25,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use emuneko_core::cores::ps1::bios::{self, Bios, Installed};
 use emuneko_core::disc;
 use emuneko_core::named::Named;
 use emuneko_core::rom::{self, Console, Rom};
@@ -227,6 +228,16 @@ impl Plan {
     }
 }
 
+/// What [`Library::install_bios`] did.
+#[derive(Debug)]
+pub struct BiosInstalled {
+    pub bios: Bios,
+    /// Where it is in the library.
+    pub path: PathBuf,
+    /// `false`: the same file was already there.
+    pub added: bool,
+}
+
 /// What [`Library::import`] did.
 #[derive(Debug)]
 pub struct Imported {
@@ -374,6 +385,66 @@ impl Library {
         })
     }
 
+    /// Where PS1 BIOS images are kept: `ps1/bios`, not a game.
+    pub fn bios_dir(&self) -> PathBuf {
+        self.console_dir(Console::Ps1).join(BIOS_DIR)
+    }
+
+    /// The BIOS images in [`bios_dir`](Self::bios_dir), by what is in them,
+    /// not what they are called; other files are ignored. Reads only.
+    pub fn installed_bios(&self) -> Result<Vec<Installed>> {
+        let dir = self.bios_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut out = Vec::new();
+        for e in entries {
+            let path = e?.path();
+            if path.is_file()
+                && fs::metadata(&path).is_ok_and(|m| m.len() == bios::SIZE as u64)
+                && let Ok(i) = Installed::read(&path)
+            {
+                out.push(i);
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    /// Keep a copy of the BIOS image `src` in the library, as
+    /// `psx-v<version>-<region>-<date>.bin`. An identical file already
+    /// there (under any name) is left as it is; a different one under the
+    /// same name is an error, never overwritten.
+    pub fn install_bios(&self, src: &Path) -> Result<BiosInstalled> {
+        let data = fs::read(src).with_context(|| format!("reading {}", src.display()))?;
+        let bios = bios::identify(&data).with_context(|| src.display().to_string())?;
+        for i in self.installed_bios()? {
+            if fs::read(&i.path).is_ok_and(|d| d == data) {
+                return Ok(BiosInstalled {
+                    bios,
+                    path: i.path,
+                    added: false,
+                });
+            }
+        }
+        let dir = self.bios_dir();
+        let path = dir.join(bios.file_name());
+        ensure!(
+            !path.exists(),
+            "{} is already there with other contents; not overwriting it",
+            path.display()
+        );
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        write_atomic(&path, &data).with_context(|| format!("writing {}", path.display()))?;
+        Ok(BiosInstalled {
+            bios,
+            path,
+            added: true,
+        })
+    }
+
     /// A folder for a new game: `name` if given (an error if taken), else
     /// `default`, with ` (2)`, ` (3)`... after it until one is free.
     fn new_game_dir(
@@ -387,6 +458,10 @@ impl Library {
             Some(n) => {
                 let safe = safe_name(n);
                 ensure!(!safe.is_empty(), "{n:?} can't be a game name");
+                ensure!(
+                    !(console.is_disc() && safe.eq_ignore_ascii_case(BIOS_DIR)),
+                    "{n:?} is where the BIOS is kept, not a game name"
+                );
                 let dir = console_dir.join(&safe);
                 ensure!(
                     !dir.exists(),
@@ -395,6 +470,9 @@ impl Library {
                     dir.display()
                 );
                 safe
+            }
+            None if console.is_disc() && default.eq_ignore_ascii_case(BIOS_DIR) => {
+                format!("{default} game")
             }
             None => default,
         };
@@ -1435,6 +1513,58 @@ mod tests {
             "Solo.cue\n"
         );
         assert!(lib.games().unwrap().iter().all(|g| g.plan().is_empty()));
+    }
+
+
+    fn fake_bios(version: &str) -> Vec<u8> {
+        let mut d = vec![0u8; bios::SIZE];
+        d[0x108..0x108 + 32].copy_from_slice(b"Sony Computer Entertainment Inc.");
+        let s = format!("System ROM Version {version}");
+        d[0x7ff32..0x7ff32 + s.len()].copy_from_slice(s.as_bytes());
+        d
+    }
+
+    #[test]
+    fn a_bios_is_kept_by_what_it_is_once() {
+        let d = tmpdir("bios");
+        let lib = Library::at(d.join("roms"));
+        let f = d.join("whatever.bin");
+        fs::write(&f, fake_bios("3.0 11/18/96 A")).unwrap();
+        let i = lib.install_bios(&f).unwrap();
+        assert!(i.added);
+        assert_eq!(i.path, lib.bios_dir().join("psx-v3.0-na-19961118.bin"));
+        // Again, or under another name: nothing new.
+        let g = d.join("other name.bin");
+        fs::copy(&f, &g).unwrap();
+        assert!(!lib.install_bios(&g).unwrap().added);
+        // The same version with other bytes never replaces it.
+        let mut changed = fake_bios("3.0 11/18/96 A");
+        changed[5] = 1;
+        fs::write(&g, changed).unwrap();
+        let e = lib.install_bios(&g).unwrap_err();
+        assert!(format!("{e:#}").contains("not overwriting"), "{e:#}");
+        assert_eq!(lib.installed_bios().unwrap().len(), 1);
+        // Not a BIOS: refused with the reason.
+        fs::write(&g, b"nope").unwrap();
+        assert!(lib.install_bios(&g).is_err());
+        // The folder isn't a game, and nothing may be named like it.
+        assert!(lib.games().unwrap().is_empty());
+        let cue = fake_disc(&d.join("src"), "Disc", 1);
+        let e = lib.import_discs(&[cue], Some("BIOS"), "x").unwrap_err();
+        assert!(format!("{e:#}").contains("BIOS is kept"), "{e:#}");
+    }
+
+    #[test]
+    fn oddly_named_bios_files_are_found_by_content() {
+        let d = tmpdir("bios-found");
+        let lib = Library::at(d.join("roms"));
+        fs::create_dir_all(lib.bios_dir()).unwrap();
+        fs::write(lib.bios_dir().join("ps-22a.bin"), fake_bios("2.2 12/04/95 A")).unwrap();
+        fs::write(lib.bios_dir().join("notes.txt"), "hi").unwrap();
+        fs::write(lib.bios_dir().join("big.bin"), vec![0u8; 1 << 20]).unwrap();
+        let found = lib.installed_bios().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].bios.version, "2.2");
     }
 
 }

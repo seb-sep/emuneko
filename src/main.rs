@@ -13,6 +13,7 @@ mod term;
 #[cfg(not(any(feature = "nes", feature = "gba", feature = "snes")))]
 compile_error!("emuneko needs at least one console: enable `nes`, `gba` and/or `snes`");
 
+use emuneko_core::cores::ps1::bios as ps1_bios;
 use emuneko_core::cores::{self as core_api, Core, Frame, VideoSpec};
 use emuneko_core::{rom, saves};
 
@@ -372,18 +373,69 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
         Some(p) => saves::Battery::open(saves::FileStore::new(p))?,
         None => saves::Battery::open(saves::Detached)?,
     };
+    // Kept until the game has loaded: Beetle reads the BIOS from it then.
+    let system = if rom.console.is_disc() {
+        Some(ps1_system_dir(args.bios.as_deref())?)
+    } else {
+        None
+    };
     let opts = core_api::Options {
         ntsc: args.ntsc,
         bios: args.bios.clone(),
-        // Until BIOS handling: whatever sits in `<library>/ps1/bios`.
-        system_dir: if rom.console.is_disc() {
-            Some(library::Library::open()?.root().join("ps1").join("bios"))
-        } else {
-            None
-        },
+        system_dir: system.as_ref().map(|s| s.path().to_path_buf()),
     };
-    core_api::open(rom, battery, &opts, Start(args, snap))
+    let installed = || {
+        library::Library::open()
+            .and_then(|l| l.installed_bios())
+            .unwrap_or_default()
+    };
+    core_api::open(rom, battery, &opts, Start(args, snap)).map_err(|e| {
+        match e.downcast_ref::<ps1_bios::MissingBios>() {
+            Some(m) => missing_bios(m.0, &installed()),
+            None => e,
+        }
+    })
 }
+
+/// The system directory for a PS1 game: the best installed BIOS of each
+/// region, with `--bios FILE` in place of its region's.
+fn ps1_system_dir(over: Option<&Path>) -> Result<ps1_bios::SystemDir> {
+    let installed = library::Library::open()?.installed_bios()?;
+    let chosen = over.map(ps1_bios::Installed::read).transpose()?;
+    let mut choices: Vec<(ps1_bios::Region, &Path)> = ps1_bios::best_per_region(&installed)
+        .into_iter()
+        .filter(|(r, _)| chosen.as_ref().is_none_or(|c| c.bios.region != *r))
+        .map(|(r, i)| (r, i.path.as_path()))
+        .collect();
+    if let Some(c) = &chosen {
+        choices.push((c.bios.region, c.path.as_path()));
+    }
+    anyhow::ensure!(
+        !choices.is_empty(),
+        "PlayStation games need a BIOS, and none is installed: `emuneko load <BIOS file>` \
+         adds one (or pass --bios FILE)"
+    );
+    ps1_bios::SystemDir::create(&choices)
+}
+
+/// The error for a disc whose region has no BIOS.
+fn missing_bios(region: ps1_bios::Region, installed: &[ps1_bios::Installed]) -> anyhow::Error {
+    let have: Vec<String> = ps1_bios::best_per_region(installed)
+        .iter()
+        .map(|(_, i)| i.bios.describe())
+        .collect();
+    anyhow::anyhow!(
+        "this disc needs a {} PlayStation BIOS (e.g. {}): `emuneko load <BIOS file>`{}",
+        region.label(),
+        region.models(),
+        if have.is_empty() {
+            " (none is installed yet)".to_string()
+        } else {
+            format!(" (installed: {})", have.join(", "))
+        }
+    )
+}
+
 
 /// [`start`], for whichever core the ROM needs.
 struct Start<'a>(&'a Args, SnapshotCtx);
@@ -451,6 +503,8 @@ fn take_snapshot<C: Core>(core: &mut C, snap: &SnapshotCtx) -> Result<String> {
 
 /// One thing `emuneko load` adds: a ROM file, or the files of one disc game.
 enum Job {
+    /// A PlayStation BIOS image, kept for playing PS1 games.
+    Bios(PathBuf),
     Rom(PathBuf),
     Discs(emuneko_core::disc::Group),
 }
@@ -458,7 +512,7 @@ enum Job {
 impl Job {
     fn label(&self) -> String {
         match self {
-            Job::Rom(p) => p.display().to_string(),
+            Job::Bios(p) | Job::Rom(p) => p.display().to_string(),
             Job::Discs(g) => g.files[0].display().to_string(),
         }
     }
@@ -470,10 +524,37 @@ impl Job {
 fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
     let mut jobs = Vec::new();
     let mut discs = Vec::new();
+    let mut files = Vec::new();
     for p in roms {
+        // A folder of BIOS images: the ones in it that are.
+        if p.is_dir() && console.is_none() {
+            let mut inside: Vec<PathBuf> = std::fs::read_dir(p)
+                .with_context(|| format!("reading {}", p.display()))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|f| looks_like_bios(f))
+                .collect();
+            inside.sort();
+            anyhow::ensure!(
+                !inside.is_empty(),
+                "{} is a folder, and holds no PlayStation BIOS images (load ROMs and discs \
+                 one by one, or a folder of BIOS images)",
+                p.display()
+            );
+            files.extend(inside);
+        } else {
+            files.push(p.clone());
+        }
+    }
+    for p in &files {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
         let c = console.or(name.as_deref().and_then(rom::Console::from_file_name));
-        if c.is_some_and(rom::Console::is_disc) {
+        if console.is_none()
+            && c.is_none()
+            && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == ps1_bios::SIZE as u64)
+        {
+            // Installing says why a file of this size isn't a BIOS.
+            jobs.push(Job::Bios(p.clone()));
+        } else if c.is_some_and(rom::Console::is_disc) {
             discs.push(p.clone());
         } else {
             jobs.push(Job::Rom(p.clone()));
@@ -481,6 +562,12 @@ fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
     }
     jobs.extend(emuneko_core::disc::group(&discs)?.into_iter().map(Job::Discs));
     Ok(jobs)
+}
+
+/// A file that is exactly a BIOS image's size and reads as one.
+fn looks_like_bios(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == ps1_bios::SIZE as u64)
+        && std::fs::read(p).is_ok_and(|d| ps1_bios::identify(&d).is_ok())
 }
 
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
@@ -494,7 +581,28 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> 
     let lib = library::Library::open()?;
     let mut failed = false;
     for job in &jobs {
+        if let Job::Bios(path) = job {
+            match lib.install_bios(path) {
+                Ok(i) if i.added => println!(
+                    "added the {} PlayStation BIOS in {}",
+                    i.bios.describe(),
+                    i.path.display()
+                ),
+                Ok(i) => println!(
+                    "{}: the {} PlayStation BIOS is already in the library ({})",
+                    path.display(),
+                    i.bios.describe(),
+                    i.path.display()
+                ),
+                Err(e) => {
+                    eprintln!("emuneko: {}: {e:#}", path.display());
+                    failed = true;
+                }
+            }
+            continue;
+        }
         let done = match job {
+            Job::Bios(_) => unreachable!("handled above"),
             Job::Rom(path) => {
                 rom::load(path, console).and_then(|r| lib.import_as(&r, path, name))
             }
@@ -632,6 +740,16 @@ fn list(query: Option<&str>, console: Option<rom::Console>) -> Result<ExitCode> 
             "\nStart from one with `emuneko play NAME -s TIME` (bare -s: the latest; \
              the start of TIME is enough)."
         );
+    }
+    if !detail && games.iter().any(|g| g.console.is_disc()) {
+        let installed = lib.installed_bios()?;
+        let best = ps1_bios::best_per_region(&installed);
+        if best.is_empty() {
+            println!("\nPS1 BIOS: none installed; `emuneko load <BIOS file>` adds one.");
+        } else {
+            let have: Vec<String> = best.iter().map(|(_, i)| i.bios.describe()).collect();
+            println!("\nPS1 BIOS: {}", have.join(", "));
+        }
     }
     let untidy = games.iter().filter(|g| !g.plan().is_empty()).count();
     if untidy > 0 {

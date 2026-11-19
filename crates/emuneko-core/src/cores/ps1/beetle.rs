@@ -19,6 +19,7 @@ use anyhow::Result;
 use beetle_psx_sys as b;
 
 use super::Ps1Button;
+use super::bios::{MissingBios, Region};
 use crate::cores::libretro::{Content, LibretroCore, LibretroFrontend, LoadOptions, Slot};
 use crate::saves::Battery;
 
@@ -52,6 +53,23 @@ impl LibretroCore for Beetle {
         // The region's real BIOS, not the bundled open one.
         ("beetle_psx_override_bios", "disabled"),
     ];
+
+    /// Without the BIOS for the disc's region Beetle logs "Firmware is
+    /// missing: scph5501.bin" and boots the open BIOS it carries, which
+    /// games don't expect. Refuse that.
+    fn after_load(log: &str) -> Result<()> {
+        const MISSING: &str = "Firmware is missing:";
+        if let Some(at) = log.find(MISSING) {
+            let name = log[at + MISSING.len()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            if let Some(region) = Region::from_beetle_name(name) {
+                return Err(MissingBios(region).into());
+            }
+        }
+        Ok(())
+    }
 
     fn api() -> &'static b::RetroApi {
         &b::API
@@ -216,21 +234,23 @@ mod tests_with_bios {
 
     /// Beetle doesn't refuse a missing BIOS: it logs "Firmware is missing"
     /// and boots the open one it carries, which is not what a game expects.
-    /// So emuneko has to check for a BIOS itself before loading.
+    /// The core turns that log line into a [`MissingBios`] error.
     #[test]
-    fn without_a_bios_beetle_boots_its_open_one() {
+    fn without_a_bios_loading_says_which_region_is_missing() {
         let d = Dir::new("nobios");
         let disc = blank_disc(&d);
         let sys = Dir::new("nobios-sys");
-        let mut core = Ps1Core::load(
+        let e = Ps1Core::load(
             &disc,
             Battery::open(MemStore::default()).unwrap(),
             Ps1Options {
                 system_dir: sys.0.clone(),
             },
         )
-        .unwrap();
-        frames(&mut core, 60);
+        .err()
+        .expect("no BIOS is an error");
+        let m = e.downcast_ref::<MissingBios>().expect("a MissingBios");
+        assert_eq!(m.0, Region::NorthAmerica);
     }
 
     #[test]

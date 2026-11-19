@@ -1,6 +1,6 @@
 # Plan: PS1 support with Beetle PSX (part 3)
 
-Status: steps 1 to 3 are done (see "Progress" at the end); the rest is plan only. Depends on
+Status: steps 1 to 4 are done (see "Progress" at the end); the rest is plan only. Depends on
 [`libretro-scaffolding.md`](libretro-scaffolding.md) (parts 1 and 2) being
 done: `libretro-build`, `libretro-sys` and the generic
 `LibretroFrontend<K>`.
@@ -356,3 +356,26 @@ changed in this plan:
 - `emuneko load` groups disc files by tag; untagged files are one game.
   `--name` works when the files form one game.
 - Until step 4, the system dir is `<library>/ps1/bios`, used as is.
+
+### Step 4 as built
+
+Differences from 3e:
+
+- No SHA-1 table. A BIOS is recognized by its content: exactly 512 KiB,
+  Sony's copyright text, and the `System ROM Version x.y mm/dd/yy R` string
+  (present on every dump in the sample bundle but SCPH-1000 and the
+  development ROM, which are refused with that reason). A damaged dump with
+  a valid string isn't caught. It is stored as
+  `ps1/bios/psx-v<version>-<na|eu|jp>-<yyyymmdd>.bin`, not under a model
+  name, since the string doesn't give the model. Never overwritten.
+- Missing BIOS: the libretro shim now keeps what the core logs
+  (`take_log`), and Beetle's `after_load` turns "Firmware is missing:
+  scph5501.bin" into a `MissingBios(region)` error. emuneko doesn't read the
+  disc's region. The message names the region and lists what is installed.
+- `emuneko play` makes a temp system directory with the best BIOS per region
+  (v3.0, then newest) under Beetle's names, and removes it afterwards.
+  `--bios FILE` replaces its region's choice.
+- `emuneko load` installs any argument that is exactly 512 KiB and has no
+  ROM extension (a refusal says why), or each BIOS in a folder. Zips of
+  BIOSes aren't read. `--name bios` is refused; `emuneko list` shows the
+  installed BIOS per region.

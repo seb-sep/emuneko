@@ -19,7 +19,8 @@ use crate::saves::Battery;
 pub struct Options {
     /// NES: tetanes' NTSC composite filter instead of raw palette colors.
     pub ntsc: bool,
-    /// GBA: boot this BIOS image instead of mGBA's built-in HLE BIOS.
+    /// GBA: boot this BIOS image instead of mGBA's built-in HLE BIOS. (PS1:
+    /// the frontend uses it to make the [`system_dir`](Self::system_dir).)
     pub bios: Option<PathBuf>,
     /// PS1: the directory holding the PlayStation BIOS under the names
     /// the core looks for (`scph5501.bin`, ...).
@@ -36,8 +37,8 @@ impl Options {
         } else {
             "a"
         };
-        if self.bios.is_some() && rom.console != Console::Gba {
-            bail!("a BIOS only applies to GBA games, and {name} is {a} {label} ROM");
+        if self.bios.is_some() && !matches!(rom.console, Console::Gba | Console::Ps1) {
+            bail!("a BIOS only applies to GBA and PS1 games, and {name} is {a} {label} ROM");
         }
         if self.ntsc && rom.console != Console::Nes {
             bail!("the NTSC filter only applies to NES games, and {name} is {a} {label} ROM");

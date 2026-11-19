@@ -53,4 +53,9 @@ pub struct RetroApi {
     /// `EMUNEKO_RETRO_LOG` is set (Rust can't define variadic functions,
     /// so it's C, compiled once per core).
     pub log: unsafe extern "C" fn(retro_log_level, *const c_char, ...),
+    /// Copy out (and forget) what the core has logged since the last call,
+    /// whatever the level or `EMUNEKO_RETRO_LOG`: up to `n - 1` bytes, NUL
+    /// terminated; returns the length. For the few messages a frontend
+    /// has to act on (the first part is kept if there's more).
+    pub take_log: unsafe extern "C" fn(*mut c_char, usize) -> usize,
 }

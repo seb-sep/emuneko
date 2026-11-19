@@ -64,6 +64,13 @@ pub trait LibretroCore: 'static {
     /// listed gets the core's own default.
     const OPTIONS: &'static [(&'static str, &'static str)] = &[];
 
+    /// Look at what the core logged while loading the game, and refuse it
+    /// (with a typed error the frontend can act on) for a message the core
+    /// only logs, not fails on.
+    fn after_load(_log: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn api() -> &'static r::RetroApi;
     /// This core's own statics: `static SLOT: Slot = Slot::new();`.
     fn slot() -> &'static Slot;
@@ -84,6 +91,15 @@ pub trait LibretroCore: 'static {
             h: Self::MAX_SIZE.1,
         }
     }
+}
+
+/// What the core has logged since the last call.
+fn take_log(api: &r::RetroApi) -> String {
+    let mut buf = vec![0 as std::ffi::c_char; 4096];
+    // SAFETY: `buf` is 4096 writable bytes, and the shim NUL-terminates.
+    let n = unsafe { (api.take_log)(buf.as_mut_ptr(), buf.len()) };
+    let bytes: Vec<u8> = buf[..n.min(buf.len() - 1)].iter().map(|&c| c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// One core's process-wide state: the lock that allows one live game, and
@@ -317,7 +333,13 @@ impl<K: LibretroCore> LibretroFrontend<K> {
                     }
                 }
             };
-            if !(api.load_game)(&info) {
+            take_log(api); // what init said isn't about this game
+            let loaded = (api.load_game)(&info);
+            let log = take_log(api);
+            if loaded {
+                K::after_load(&log)?;
+            }
+            if !loaded {
                 bail!(
                     "{} couldn't load the {} game (not one, or an unsupported one)",
                     K::NAME,

@@ -14,6 +14,8 @@ pub use beetle::{Ps1Core, Ps1Options};
 #[cfg(feature = "ps1")]
 mod beetle;
 
+pub mod bios;
+
 named_enum! {
     /// PlayStation digital pad (player 1).
     pub enum Ps1Button {
