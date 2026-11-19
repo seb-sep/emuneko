@@ -1,6 +1,6 @@
 # Plan: PS1 support with Beetle PSX (part 3)
 
-Status: plan only, nothing implemented. Depends on
+Status: steps 1 and 2 are done (see "Progress" at the end); the rest is plan only. Depends on
 [`libretro-scaffolding.md`](libretro-scaffolding.md) (parts 1 and 2) being
 done: `libretro-build`, `libretro-sys` and the generic
 `LibretroFrontend<K>`.
@@ -304,3 +304,36 @@ On `master`, no worktree. Each step ends with tests passing.
 - The BIOS boot animation is shown (`beetle_psx_skip_bios = disabled`);
   revisit if it gets annoying.
 - BIOS files are detected automatically by `emuneko load` (3e).
+
+## Progress
+
+Steps 1 and 2 of the order of work are implemented: `crates/beetle-psx-sys`
+(submodule pinned to `fef6bef`) and `cores/ps1/` (`Ps1Button`, `Ps1Core`,
+the `ps1` feature). What testing against a real BIOS and a blank disc
+changed in this plan:
+
+- Threads: `NEED_THREADING=0` works for everything but `mc_async.c`, which
+  the core always starts at load (a writer thread for file-based memory
+  cards, and never a libretro callback). Its four libretro-common files
+  (`rthreads`, `retro_eventcount`, `retro_spsc`, `retro_waitable_spsc`) are
+  built, and `-DHAVE_THREADS` stays off, so the CD reader and everything
+  else runs on the caller's thread. With the card in libretro save RAM and
+  card 2 disabled, the writer has nothing to write.
+- Missing BIOS: Beetle does not fail. It logs "Firmware is missing" and
+  boots its bundled open BIOS. So the "no silent fallback" rule in 3e has
+  to be enforced by emuneko, before loading: refuse a PS1 game when no
+  BIOS for its region is installed (as designed), and only pass Beetle a
+  system directory that has one.
+- `beetle_psx_crop_overscan` must be answered `static`: its default
+  (not answered) is no crop, and every frame is the GPU's whole scanline,
+  280 to 700 wide with black margins. With `static` frames are the
+  picture: 256 to 640 wide, 240 or 480 tall.
+- The frame surface is 700 by 576 (`MAX_SIZE`), not 640 by 480.
+- Audio is 44100 Hz stereo; the memory card is 128 KiB, and an unchanged
+  card is not stored (like unchanged SNES SRAM).
+- Disc control works: an `.m3u` of three discs reports 3, `set_disc`
+  swaps, and a snapshot restores the disc in the drive.
+- Tests that need a BIOS read `EMUNEKO_PS1_BIOS` (a 512 KiB dump, offered
+  to Beetle as `scph5501.bin`) and skip without it; they boot a blank
+  disc made in a temp dir. `EMUNEKO_PS1_GAME` runs a real disc.
+- Beetle's `retro_base_directory` global is renamed too (`extra_renames`).

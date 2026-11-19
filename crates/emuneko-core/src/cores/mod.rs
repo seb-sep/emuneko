@@ -16,6 +16,7 @@ pub mod gba;
 pub(crate) mod libretro;
 pub mod nes;
 mod open;
+pub mod ps1;
 pub mod samples;
 pub mod snes;
 
