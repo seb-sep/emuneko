@@ -581,6 +581,12 @@ fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
             // Installing says why a file of this size isn't a BIOS.
             jobs.push(Job::Bios(p.clone()));
         } else if c.is_some_and(rom::Console::is_disc) {
+            anyhow::ensure!(
+                emuneko_core::disc::is_disc_file(p),
+                "{}: not a disc image. Discs load as .cue, .chd, .pbp or .m3u; \
+                 an archive (.7z, .zip, .rar) has to be extracted first",
+                p.display()
+            );
             discs.push(p.clone());
         } else {
             jobs.push(Job::Rom(p.clone()));
