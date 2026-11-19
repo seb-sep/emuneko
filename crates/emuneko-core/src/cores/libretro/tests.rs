@@ -235,13 +235,20 @@ fn options_and_directories_are_answered_and_hardware_rendering_is_not() {
 fn discs_can_be_counted_and_swapped() {
     let store = MemStore::default();
     let mut core = load::<Xrgb>(&store);
-    assert_eq!((core.disc_count(), core.disc()), (3, 0));
+    assert_eq!((core.disc_count(), core.core_disc()), (3, 0));
+    assert_eq!(core.status().as_deref(), Some("disc 1/3"));
     core.set_disc(2).unwrap();
-    assert_eq!(core.disc(), 2);
+    let d = dbg(&core);
+    assert_eq!((d.disc_index, d.ejected), (0, 1), "tray open, old disc");
+    assert_eq!(core.status().as_deref(), Some("disc 3/3"), "already says where to");
+    for _ in 0..DISC_SWAP_FRAMES {
+        core.step(PadState::default()).unwrap();
+    }
+    assert_eq!(core.core_disc(), 2);
     let d = dbg(&core);
     assert_eq!((d.disc_index, d.ejected), (2, 0), "tray closed again");
     assert!(core.set_disc(3).is_err());
-    assert_eq!(core.disc(), 2);
+    assert_eq!(core.core_disc(), 2);
 }
 
 #[test]
@@ -268,7 +275,7 @@ fn save_memory_is_loaded_and_written_back() {
     let store = MemStore::default();
     {
         let mut core = load::<Xrgb>(&store);
-        assert_eq!(status_line(&core).as_deref(), Some("save fake 8"));
+        assert_eq!(status_line(&core).as_deref(), Some("save fake 8; disc 1/3"));
         // The fake changes its save memory every frame, so it never
         // settles: it is written when the game ends.
         frames(&mut core, SETTLE_FRAMES + 3);

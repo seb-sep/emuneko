@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{CommandFactory, Parser};
 
 use crate::audio::{Audio, Pacer, Resampler, WavDump};
@@ -150,6 +150,11 @@ struct Args {
     /// GBA: boot with this BIOS image instead of mGBA's built-in HLE BIOS.
     #[arg(long, value_name = "PATH")]
     bios: Option<PathBuf>,
+
+    /// Start a multi-disc game on this disc (from 1); `f6` swaps to the next
+    /// one while playing.
+    #[arg(long, value_name = "N")]
+    disc: Option<usize>,
 
     /// NES: show the full 240 scanlines instead of cropping 8 lines of
     /// overscan from the top and bottom (most TVs hid them).
@@ -449,10 +454,32 @@ impl core_api::WithCore for Start<'_> {
                 restore_snapshot(&mut core, &snap, s)?;
                 Some(format!("restored snapshot {}", s.stamp))
             }
-            None => None,
+            // A snapshot has its own disc in the drive; `--disc` is for a
+            // fresh start.
+            None => {
+                if let Some(n) = args.disc {
+                    let count = core.discs().map_or(1, |d| d.count);
+                    ensure!(
+                        (1..=count).contains(&n),
+                        "--disc {n}: the game has {count} disc{}",
+                        if count == 1 { "" } else { "s" }
+                    );
+                    if count > 1 {
+                        core.set_disc(n - 1)?;
+                    }
+                }
+                None
+            }
         };
         start(&mut core, args, &snap, notice)
     }
+}
+
+/// Swap to the game's next disc, wrapping around; the disc it goes to.
+fn next_disc<C: Core>(core: &mut C) -> Result<emuneko_core::cores::Discs> {
+    let d = core.discs().context("this game has one disc")?;
+    core.set_disc((d.current + 1) % d.count)?;
+    core.discs().context("the disc swap didn't take")
 }
 
 /// Load snapshot `s` into `core`, after checking it's for this console,
@@ -1279,6 +1306,16 @@ fn run<C: Core>(
                                 };
                                 if notice.is_none() && !show_stats {
                                     need_clear = true; // room for its line
+                                }
+                                notice = Some((msg, Instant::now() + NOTICE_FOR));
+                            }
+                            Command::NextDisc => {
+                                let msg = match next_disc(core) {
+                                    Ok(d) => format!("disc {}/{}", d.current + 1, d.count),
+                                    Err(e) => format!("{e:#}"),
+                                };
+                                if notice.is_none() && !show_stats {
+                                    need_clear = true;
                                 }
                                 notice = Some((msg, Instant::now() + NOTICE_FOR));
                             }

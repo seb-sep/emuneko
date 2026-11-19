@@ -109,6 +109,26 @@ pub trait Core {
     fn status(&self) -> Option<String> {
         None
     }
+
+    /// The game's discs, if it has more than one to swap between.
+    fn discs(&self) -> Option<Discs> {
+        None
+    }
+
+    /// Swap to disc `i` (0-based, below [`Discs::count`]). The tray opens
+    /// now and closes on the new disc a few frames later, so the game sees
+    /// a disc change, as on the console. An error for a game with one disc.
+    fn set_disc(&mut self, _i: usize) -> Result<()> {
+        anyhow::bail!("this game has one disc")
+    }
+}
+
+/// A multi-disc game's discs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Discs {
+    pub count: usize,
+    /// The disc in the drive (or being put in), from 0.
+    pub current: usize,
 }
 
 /// The core's status-line text: its battery save first, then

@@ -1,6 +1,6 @@
 # Plan: PS1 support with Beetle PSX (part 3)
 
-Status: steps 1 to 4 are done (see "Progress" at the end); the rest is plan only. Depends on
+Status: steps 1 to 5 are done (see "Progress" at the end); the rest is plan only. Depends on
 [`libretro-scaffolding.md`](libretro-scaffolding.md) (parts 1 and 2) being
 done: `libretro-build`, `libretro-sys` and the generic
 `LibretroFrontend<K>`.
@@ -379,3 +379,19 @@ Differences from 3e:
   ROM extension (a refusal says why), or each BIOS in a folder. Zips of
   BIOSes aren't read. `--name bios` is refused; `emuneko list` shows the
   installed BIOS per region.
+
+### Step 5 as built
+
+- `Core` gains `discs()` (`Some` only for a game with more than one disc) and
+  `set_disc(i)`. Libretro implements them over the disk-control callbacks.
+- A swap is staged: the tray opens at once, and 30 frames later the new
+  disc goes in and the tray closes, so the game sees a real disc change. The
+  status line shows the target disc straight away (`disc 2/3`). Restoring a
+  snapshot cancels a swap in progress; the snapshot carries its own disc.
+- `Command::NextDisc` (`next_disc`, default `f6`) steps to the next disc,
+  wrapping, and shows a notice. A one-disc game says so.
+- `--disc N` (from 1) starts on that disc; out of range is an error, and it
+  is ignored when a snapshot is restored.
+- The memory card was already done in step 2 (`Battery`).
+- Tests use generated blank discs of different lengths in an m3u. A real
+  multi-disc game is still step 8.

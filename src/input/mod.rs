@@ -42,6 +42,8 @@ named_enum! {
         /// Take a snapshot of the whole console, into the game's
         /// snapshots/ folder (`emuneko play GAME -s` picks it up again).
         Snapshot = "snapshot",
+        /// Swap to the game's next disc (a multi-disc game; wraps around).
+        NextDisc = "next_disc",
     }
 }
 
@@ -53,6 +55,7 @@ impl Command {
             Command::Reset => &["r"],
             Command::ToggleStats => &["tab"],
             Command::Snapshot => &["t"],
+            Command::NextDisc => &["f6"],
         }
     }
 }

@@ -34,6 +34,8 @@ stats = ["tab"]
 # Take a snapshot of the whole console, into the game's
 # snapshots/ folder (`emuneko play GAME -s` picks it up again).
 snapshot = ["t"]
+# Swap to the game's next disc (a multi-disc game; wraps around).
+next_disc = ["f6"]
 
 # Video output. The matching command-line flags override these.
 [graphics]

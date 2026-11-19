@@ -36,7 +36,9 @@ use std::thread::{self, ThreadId};
 use anyhow::{Result, bail, ensure};
 use libretro_sys as r;
 
-use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
+use crate::cores::{
+    AudioFormat, Channels, Core, Discs, Frame, FrameOutput, Rect, Samples, VideoSpec,
+};
 use crate::named::Named;
 use crate::pad::{PadButton, PadState};
 use crate::saves::{Battery, SaveInfo, Settle};
@@ -92,6 +94,9 @@ pub trait LibretroCore: 'static {
         }
     }
 }
+
+/// Frames the tray stays open when swapping discs (half a second).
+const DISC_SWAP_FRAMES: u32 = 30;
 
 /// What the core has logged since the last call.
 fn take_log(api: &r::RetroApi) -> String {
@@ -241,6 +246,9 @@ pub struct LibretroFrontend<K: LibretroCore> {
     save: Option<LibSave>,
     /// Frames emulated.
     frames: u64,
+    /// A disc swap in progress: the disc to put in, and the frames before
+    /// the tray closes on it.
+    swap: Option<(usize, u32)>,
     /// Released last, after the core is gone.
     _held: Held,
     _core: PhantomData<K>,
@@ -287,6 +295,7 @@ impl<K: LibretroCore> LibretroFrontend<K> {
                 shared,
                 save: None,
                 frames: 0,
+                swap: None,
                 _held: held,
                 _core: PhantomData,
             };
@@ -433,8 +442,7 @@ impl<K: LibretroCore> LibretroFrontend<K> {
     }
 
     /// How many discs the game has (0 if the core has no disc control).
-    #[allow(dead_code)]
-    pub(crate) fn disc_count(&self) -> usize {
+    fn disc_count(&self) -> usize {
         let Some(d) = self.shared().disk else {
             return 0;
         };
@@ -442,9 +450,8 @@ impl<K: LibretroCore> LibretroFrontend<K> {
         d.get_num_images.map_or(0, |f| unsafe { f() } as usize)
     }
 
-    /// The disc in the drive (an index below [`disc_count`](Self::disc_count)).
-    #[allow(dead_code)]
-    pub(crate) fn disc(&self) -> usize {
+    /// The disc the core says is selected.
+    fn core_disc(&self) -> usize {
         let Some(d) = self.shared().disk else {
             return 0;
         };
@@ -452,23 +459,32 @@ impl<K: LibretroCore> LibretroFrontend<K> {
         d.get_image_index.map_or(0, |f| unsafe { f() } as usize)
     }
 
-    /// Swap to disc `i`: open the tray, pick it, close the tray.
-    #[allow(dead_code)]
-    pub(crate) fn set_disc(&mut self, i: usize) -> Result<()> {
-        let Some(d) = self.shared().disk else {
-            bail!("{} has no disc control", K::NAME);
+    /// Open or close the tray; whether the core agreed.
+    fn tray(&mut self, open: bool) -> Result<()> {
+        let eject = self.shared().disk.and_then(|d| d.set_eject_state);
+        let Some(eject) = eject else {
+            bail!("{} can't change discs", K::NAME);
         };
-        ensure!(i < self.disc_count(), "no disc {}", i + 1);
-        // SAFETY: the core's own callbacks, while the game is loaded.
-        unsafe {
-            let (Some(eject), Some(set)) = (d.set_eject_state, d.set_image_index) else {
-                bail!("{} can't change discs", K::NAME);
-            };
-            ensure!(eject(true), "{} wouldn't open the disc tray", K::NAME);
-            let ok = set(i as c_uint);
-            let closed = eject(false);
-            ensure!(ok && closed, "{} wouldn't switch to disc {}", K::NAME, i + 1);
-        }
+        // SAFETY: the core's own callback, while the game is loaded.
+        ensure!(
+            unsafe { eject(open) },
+            "{} wouldn't {} the disc tray",
+            K::NAME,
+            if open { "open" } else { "close" }
+        );
+        Ok(())
+    }
+
+    /// Put disc `i` in and close the tray (the end of a swap).
+    fn finish_swap(&mut self, i: usize) -> Result<()> {
+        let set = self.shared().disk.and_then(|d| d.set_image_index);
+        let Some(set) = set else {
+            bail!("{} can't change discs", K::NAME);
+        };
+        // SAFETY: as in `tray`.
+        let ok = unsafe { set(i as c_uint) };
+        self.tray(false)?;
+        ensure!(ok, "{} wouldn't switch to disc {}", K::NAME, i + 1);
         Ok(())
     }
 }
@@ -513,6 +529,18 @@ impl<K: LibretroCore> Core for LibretroFrontend<K> {
         // no Rust reference covers during the call.
         unsafe { (K::api().run)() };
         self.frames += 1;
+        if let Some((i, left)) = self.swap {
+            if left > 1 {
+                self.swap = Some((i, left - 1));
+            } else {
+                self.swap = None;
+                // The tray is already open; a failure here leaves the game
+                // as it is, with the old disc.
+                if self.finish_swap(i).is_err() {
+                    let _ = self.tray(false);
+                }
+            }
+        }
         self.persist(false);
         let sh = self.shared();
         let audio = if sh.audio_on {
@@ -577,7 +605,33 @@ impl<K: LibretroCore> Core for LibretroFrontend<K> {
             K::NAME
         );
         self.shared_mut().audio.clear();
+        // The state has its own tray and disc.
+        self.swap = None;
         Ok(())
+    }
+
+    fn discs(&self) -> Option<Discs> {
+        let count = self.disc_count();
+        (count > 1).then(|| Discs {
+            count,
+            current: self.swap.map_or_else(|| self.core_disc(), |(i, _)| i),
+        })
+    }
+
+    fn set_disc(&mut self, i: usize) -> Result<()> {
+        let count = self.disc_count();
+        ensure!(count > 0, "{} has no disc control", K::NAME);
+        ensure!(i < count, "no disc {} (the game has {count})", i + 1);
+        if self.swap.is_none() {
+            self.tray(true)?;
+        }
+        self.swap = Some((i, DISC_SWAP_FRAMES));
+        Ok(())
+    }
+
+    fn status(&self) -> Option<String> {
+        let d = self.discs()?;
+        Some(format!("disc {}/{}", d.current + 1, d.count))
     }
 
     fn save(&self) -> Option<SaveInfo> {

@@ -205,11 +205,19 @@ mod tests_with_bios {
 
     /// A one-track disc of zeros: valid to Beetle, and not a game.
     fn blank_disc(dir: &Dir) -> PathBuf {
-        std::fs::write(dir.0.join("blank.bin"), vec![0u8; 2352 * 400]).unwrap();
-        let cue = dir.0.join("blank.cue");
+        numbered_disc(dir, "blank", 400)
+    }
+
+    /// A disc image of `sectors` empty sectors, as `<name>.cue` and `.bin`.
+    /// Discs of different lengths are different discs to the core.
+    fn numbered_disc(dir: &Dir, name: &str, sectors: usize) -> PathBuf {
+        std::fs::write(dir.0.join(format!("{name}.bin")), vec![0u8; 2352 * sectors]).unwrap();
+        let cue = dir.0.join(format!("{name}.cue"));
         std::fs::write(
             &cue,
-            "FILE \"blank.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n",
+            format!(
+                "FILE \"{name}.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"
+            ),
         )
         .unwrap();
         cue
@@ -317,21 +325,28 @@ mod tests_with_bios {
             return;
         };
         let d = Dir::new("disc");
-        blank_disc(&d);
+        for (n, sectors) in [("disc1", 400), ("disc2", 500), ("disc3", 600)] {
+            numbered_disc(&d, n, sectors);
+        }
         let m3u = d.0.join("game.m3u");
-        std::fs::write(&m3u, "blank.cue\nblank.cue\nblank.cue\n").unwrap();
+        std::fs::write(&m3u, "disc1.cue\ndisc2.cue\ndisc3.cue\n").unwrap();
         let mut core = load(&m3u, &sys, &MemStore::default());
         frames(&mut core, 30);
-        assert_eq!((core.disc_count(), core.disc()), (3, 0));
+        let at = |c: &Ps1Core| c.discs().map(|d| (d.count, d.current));
+        assert_eq!(at(&core), Some((3, 0)));
+        assert_eq!(core.status().as_deref(), Some("disc 1/3"));
         core.set_disc(2).unwrap();
-        assert_eq!(core.disc(), 2);
-        frames(&mut core, 30);
+        // The tray is open for a while; the status already says where to.
+        assert_eq!(at(&core), Some((3, 2)));
+        frames(&mut core, 40);
+        assert_eq!(at(&core), Some((3, 2)));
         // The disc in the drive is part of the state.
         let snap = core.snapshot().unwrap();
         core.set_disc(1).unwrap();
-        frames(&mut core, 5);
+        frames(&mut core, 40);
+        assert_eq!(at(&core), Some((3, 1)));
         core.restore(&snap).unwrap();
-        assert_eq!(core.disc(), 2);
+        assert_eq!(at(&core), Some((3, 2)));
         assert!(core.set_disc(3).is_err());
     }
 
