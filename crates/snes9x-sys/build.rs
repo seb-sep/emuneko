@@ -9,7 +9,6 @@
 
 use std::{env, path::PathBuf};
 
-
 /// `libretro/Makefile.common`'s SOURCES_CXX, relative to `snes9x/`.
 const SOURCES: &[&str] = &[
     "apu/apu.cpp",

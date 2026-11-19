@@ -46,9 +46,27 @@ macro_rules! fake {
     };
 }
 
-fake!(Xrgb, XRGB_SLOT, xrgb::API, "Fake XRGB", r::retro_pixel_format_RETRO_PIXEL_FORMAT_XRGB8888);
-fake!(Rgb565, RGB565_SLOT, rgb565::API, "Fake 565", r::retro_pixel_format_RETRO_PIXEL_FORMAT_RGB565);
-fake!(Rgb1555, RGB1555_SLOT, rgb1555::API, "Fake 1555", r::retro_pixel_format_RETRO_PIXEL_FORMAT_0RGB1555);
+fake!(
+    Xrgb,
+    XRGB_SLOT,
+    xrgb::API,
+    "Fake XRGB",
+    r::retro_pixel_format_RETRO_PIXEL_FORMAT_XRGB8888
+);
+fake!(
+    Rgb565,
+    RGB565_SLOT,
+    rgb565::API,
+    "Fake 565",
+    r::retro_pixel_format_RETRO_PIXEL_FORMAT_RGB565
+);
+fake!(
+    Rgb1555,
+    RGB1555_SLOT,
+    rgb1555::API,
+    "Fake 1555",
+    r::retro_pixel_format_RETRO_PIXEL_FORMAT_0RGB1555
+);
 
 /// Claims to be another core than the one linked.
 struct Wrong;
@@ -107,7 +125,12 @@ fn expected(i: u32, format: u32) -> [u8; 4] {
         r::retro_pixel_format_RETRO_PIXEL_FORMAT_XRGB8888 => [r as u8, g as u8, b as u8, 255],
         r::retro_pixel_format_RETRO_PIXEL_FORMAT_RGB565 => {
             let g6 = g >> 2;
-            [widen5(r >> 3), ((g6 << 2) | (g6 >> 4)) as u8, widen5(b >> 3), 255]
+            [
+                widen5(r >> 3),
+                ((g6 << 2) | (g6 >> 4)) as u8,
+                widen5(b >> 3),
+                255,
+            ]
         }
         _ => [widen5(r >> 3), widen5(g >> 3), widen5(b >> 3), 255],
     }
@@ -223,7 +246,11 @@ fn options_and_directories_are_answered_and_hardware_rendering_is_not() {
     let d = dbg(&core);
     assert_eq!(text(&d.option), "two");
     assert_eq!(text(&d.sysdir), "/tmp/sys");
-    assert_eq!(text(&d.savedir), "", "no save directory: the core is told so");
+    assert_eq!(
+        text(&d.savedir),
+        "",
+        "no save directory: the core is told so"
+    );
     assert_eq!(d.hw_render_refused, 1);
     assert_eq!(d.game_size, 3);
     drop(core);
@@ -240,7 +267,11 @@ fn discs_can_be_counted_and_swapped() {
     core.set_disc(2).unwrap();
     let d = dbg(&core);
     assert_eq!((d.disc_index, d.ejected), (0, 1), "tray open, old disc");
-    assert_eq!(core.status().as_deref(), Some("disc 3/3"), "already says where to");
+    assert_eq!(
+        core.status().as_deref(),
+        Some("disc 3/3"),
+        "already says where to"
+    );
     for _ in 0..DISC_SWAP_FRAMES {
         core.step(PadState::default()).unwrap();
     }

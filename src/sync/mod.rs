@@ -110,7 +110,7 @@ pub fn run(cmd: SyncCmd) -> Result<ExitCode> {
     let keys = keys::source(&cfg, &home, &s.bucket, &s3::root(&s.prefix))?;
     let mut remote = s3::S3::new(&s.endpoint, &s.bucket, &s.prefix, &s.region, keys)?;
     let lib = library::Library::open()?;
-    let files = dir::Dir::new(lib.root());
+    let files = dir::Dir::with_cache(lib.root(), home.join("sync-md5.json"));
     sync_with(&files, &mut remote, &home.join("sync.json"), &cmd)
 }
 

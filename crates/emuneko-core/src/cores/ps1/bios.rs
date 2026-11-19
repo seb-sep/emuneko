@@ -98,12 +98,7 @@ impl Bios {
 
     /// `North American v3.0 (1996-11-18)`.
     pub fn describe(&self) -> String {
-        format!(
-            "{} v{} ({})",
-            self.region.label(),
-            self.version,
-            self.date
-        )
+        format!("{} v{} ({})", self.region.label(), self.version, self.date)
     }
 
     /// Which of two for a region is better: v3.0, the version Beetle is
@@ -283,8 +278,14 @@ mod tests {
         assert_eq!(b.region, Region::NorthAmerica);
         assert_eq!((b.version.as_str(), b.date.as_str()), ("3.0", "1996-11-18"));
         assert_eq!(b.file_name(), "psx-v3.0-na-19961118.bin");
-        assert_eq!(identify(&fake("5.0 06/23/03 E")).unwrap().date, "2003-06-23");
-        assert_eq!(identify(&fake("4.0 08/18/97 J")).unwrap().region, Region::Japan);
+        assert_eq!(
+            identify(&fake("5.0 06/23/03 E")).unwrap().date,
+            "2003-06-23"
+        );
+        assert_eq!(
+            identify(&fake("4.0 08/18/97 J")).unwrap().region,
+            Region::Japan
+        );
     }
 
     #[test]

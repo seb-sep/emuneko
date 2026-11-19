@@ -25,8 +25,11 @@ use emuneko_core::sync::{Cond, Md5, Object, Put, Remote, bare_etag};
 /// slow link to start.
 const EXPIRES: Duration = Duration::from_secs(15 * 60);
 
-/// Largest object `get` will read. GBA ROMs top out at 32 MiB.
-const MAX_OBJECT: u64 = 256 << 20;
+/// Largest object `get` will read (and so, in practice, upload): a CD image
+/// is up to about 700 MB, and a game's discs are separate objects. Objects
+/// are single-part uploads, which R2 takes up to 4.995 GiB. The whole object
+/// is held in memory while it moves.
+const MAX_OBJECT: u64 = 4 << 30;
 
 /// Fetch new keys this long before the old ones run out, so none expires
 /// between signing a request and the store checking it.

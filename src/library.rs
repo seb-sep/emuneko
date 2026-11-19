@@ -506,7 +506,9 @@ impl Library {
         // (disc, where its image goes, relative to the game's folder)
         let mut discs: Vec<(disc::Disc, PathBuf)> = Vec::new();
         if let [one] = files
-            && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"))
+            && one
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("m3u"))
         {
             let base = one.parent().unwrap_or(Path::new("."));
             for entry in disc::m3u_entries(one)? {
@@ -558,16 +560,17 @@ impl Library {
             };
             put(&d.image, rel.clone())?;
             for t in &d.tracks {
-                let tail = t.strip_prefix(from_dir).context("a track is beside its cue")?;
+                let tail = t
+                    .strip_prefix(from_dir)
+                    .context("a track is beside its cue")?;
                 put(t, to_dir.join(tail))?;
             }
         }
         let console = Console::Ps1;
-        let (name, dir) =
-            self.new_game_dir(console, name, {
-                let n = safe_name(default_name);
-                if n.is_empty() { "game".into() } else { n }
-            })?;
+        let (name, dir) = self.new_game_dir(console, name, {
+            let n = safe_name(default_name);
+            if n.is_empty() { "game".into() } else { n }
+        })?;
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let done = (|| -> Result<Game> {
             for (from, to) in &copies {
@@ -579,8 +582,11 @@ impl Library {
                     .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
             }
             let rom_path = dir.join(format!("{ROM_STEM}.{}", console.extension()));
-            write_atomic(&rom_path, m3u_text(discs.iter().map(|(_, r)| r.as_path())).as_bytes())
-                .with_context(|| format!("writing {}", rom_path.display()))?;
+            write_atomic(
+                &rom_path,
+                m3u_text(discs.iter().map(|(_, r)| r.as_path())).as_bytes(),
+            )
+            .with_context(|| format!("writing {}", rom_path.display()))?;
             let meta = Meta {
                 crc32: format!("{:08x}", id.0),
                 size: id.1,
@@ -848,10 +854,7 @@ fn locate_disc(dir: &Path) -> Result<Option<(PathBuf, PathBuf, Plan)>> {
     let with_ext = |ext: &str| {
         let mut v: Vec<PathBuf> = files
             .iter()
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-            })
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
             .cloned()
             .collect();
         v.sort();
@@ -877,7 +880,8 @@ fn locate_disc(dir: &Path) -> Result<Option<(PathBuf, PathBuf, Plan)>> {
         .iter()
         .filter_map(|p| p.file_name().map(Path::new))
         .collect();
-    plan.writes.push((m3u.clone(), m3u_text(names.iter().copied())));
+    plan.writes
+        .push((m3u.clone(), m3u_text(names.iter().copied())));
     let rom = if let [one] = images.as_slice() {
         one.clone()
     } else {
@@ -1423,7 +1427,9 @@ mod tests {
         ];
         let jobs = emuneko_core::disc::group(&discs).unwrap();
         assert_eq!(jobs.len(), 1);
-        let i = lib.import_discs(&jobs[0].files, None, &jobs[0].name).unwrap();
+        let i = lib
+            .import_discs(&jobs[0].files, None, &jobs[0].name)
+            .unwrap();
         assert!(i.added);
         assert_eq!(i.game.name, "FF7");
         assert_eq!(i.game.console, Console::Ps1);
@@ -1434,12 +1440,16 @@ mod tests {
         // Found again by what's in it, under other names, or as a playlist.
         let again = fake_disc(&d.join("elsewhere"), "FF7 (Disc 1)", 1);
         let again2 = fake_disc(&d.join("elsewhere"), "FF7 (Disc 2)", 2);
-        let j = lib.import_discs(&[again, again2], Some("other"), "x").unwrap();
+        let j = lib
+            .import_discs(&[again, again2], Some("other"), "x")
+            .unwrap();
         assert!(!j.added);
         assert_eq!(j.game.name, "FF7");
         // Different contents are a different game, named by --name.
         let other = fake_disc(&d.join("o"), "Other", 9);
-        let k = lib.import_discs(&[other], Some("My Game"), "Other").unwrap();
+        let k = lib
+            .import_discs(&[other], Some("My Game"), "Other")
+            .unwrap();
         assert!(k.added && k.game.name == "My Game");
         assert_eq!(lib.games().unwrap().len(), 2);
         assert_eq!(lib.lookup("ff7", None).unwrap().rom, i.game.rom);
@@ -1465,7 +1475,9 @@ mod tests {
         fake_disc(&src, "A", 1);
         fake_disc(&src, "B", 2);
         fs::write(src.join("Game.m3u"), "A.cue\n# comment\n\nB.cue\n").unwrap();
-        let i = lib.import_discs(&[src.join("Game.m3u")], None, "Game").unwrap();
+        let i = lib
+            .import_discs(&[src.join("Game.m3u")], None, "Game")
+            .unwrap();
         assert_eq!(fs::read_to_string(&i.game.rom).unwrap(), "A.cue\nB.cue\n");
         assert!(i.game.dir.join("B.bin").is_file());
     }
@@ -1515,7 +1527,6 @@ mod tests {
         assert!(lib.games().unwrap().iter().all(|g| g.plan().is_empty()));
     }
 
-
     fn fake_bios(version: &str) -> Vec<u8> {
         let mut d = vec![0u8; bios::SIZE];
         d[0x108..0x108 + 32].copy_from_slice(b"Sony Computer Entertainment Inc.");
@@ -1559,12 +1570,15 @@ mod tests {
         let d = tmpdir("bios-found");
         let lib = Library::at(d.join("roms"));
         fs::create_dir_all(lib.bios_dir()).unwrap();
-        fs::write(lib.bios_dir().join("ps-22a.bin"), fake_bios("2.2 12/04/95 A")).unwrap();
+        fs::write(
+            lib.bios_dir().join("ps-22a.bin"),
+            fake_bios("2.2 12/04/95 A"),
+        )
+        .unwrap();
         fs::write(lib.bios_dir().join("notes.txt"), "hi").unwrap();
         fs::write(lib.bios_dir().join("big.bin"), vec![0u8; 1 << 20]).unwrap();
         let found = lib.installed_bios().unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].bios.version, "2.2");
     }
-
 }

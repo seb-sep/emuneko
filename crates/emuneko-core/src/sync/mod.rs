@@ -72,6 +72,27 @@ impl Md5 {
         Some(Md5(out))
     }
 
+    /// The MD5 and length of everything `r` yields, read in small pieces
+    /// (a disc image is hundreds of megabytes).
+    pub fn of_reader(mut r: impl std::io::Read) -> std::io::Result<(Md5, u64)> {
+        use md5::Digest;
+        let mut h = md5::Md5::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let mut len = 0u64;
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    h.update(&buf[..n]);
+                    len += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((Md5(h.finalize().into()), len))
+    }
+
     /// The MD5 an ETag stands for, if it's one: an object uploaded in one
     /// piece has its MD5 as the ETag. A multipart ETag (`<hex>-<parts>`)
     /// isn't one.
@@ -137,6 +158,17 @@ pub trait Files {
     /// Create or replace `path` (and its folders) with exactly `data`, so a
     /// crash leaves the old or the new file, never a mix.
     fn write(&self, path: &str, data: &[u8]) -> Result<()>;
+    /// The file's MD5 and size, or `None` if it's not there. A store that
+    /// can hash a file without holding it in memory (or remember the answer)
+    /// overrides this; [`scan`] uses it, so only uploads read whole files.
+    fn stat(&self, path: &str) -> Result<Option<Local>> {
+        Ok(self.read(path)?.map(|data| Local {
+            md5: Md5::of(&data),
+            size: data.len() as u64,
+        }))
+    }
+    /// Called when [`scan`] is done, e.g. to save what `stat` remembered.
+    fn scanned(&self) {}
 }
 
 /// What a conditional [`Remote::put`] did.
@@ -189,19 +221,14 @@ pub fn scan(files: &dyn Files) -> Result<BTreeMap<String, Local>> {
             continue;
         }
         // Gone since it was listed: it's simply not there.
-        if let Some(data) = files
-            .read(&path)
+        if let Some(local) = files
+            .stat(&path)
             .with_context(|| format!("reading {path}"))?
         {
-            out.insert(
-                path,
-                Local {
-                    md5: Md5::of(&data),
-                    size: data.len() as u64,
-                },
-            );
+            out.insert(path, local);
         }
     }
+    files.scanned();
     Ok(out)
 }
 

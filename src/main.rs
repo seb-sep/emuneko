@@ -394,11 +394,11 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
             .and_then(|l| l.installed_bios())
             .unwrap_or_default()
     };
-    core_api::open(rom, battery, &opts, Start(args, snap)).map_err(|e| {
-        match e.downcast_ref::<ps1_bios::MissingBios>() {
-            Some(m) => missing_bios(m.0, &installed()),
-            None => e,
-        }
+    core_api::open(rom, battery, &opts, Start(args, snap)).map_err(|e| match e
+        .downcast_ref::<ps1_bios::MissingBios>()
+    {
+        Some(m) => missing_bios(m.0, &installed()),
+        None => e,
     })
 }
 
@@ -440,7 +440,6 @@ fn missing_bios(region: ps1_bios::Region, installed: &[ps1_bios::Installed]) -> 
         }
     )
 }
-
 
 /// [`start`], for whichever core the ROM needs.
 struct Start<'a>(&'a Args, SnapshotCtx);
@@ -587,7 +586,11 @@ fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
             jobs.push(Job::Rom(p.clone()));
         }
     }
-    jobs.extend(emuneko_core::disc::group(&discs)?.into_iter().map(Job::Discs));
+    jobs.extend(
+        emuneko_core::disc::group(&discs)?
+            .into_iter()
+            .map(Job::Discs),
+    );
     Ok(jobs)
 }
 
@@ -630,9 +633,7 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> 
         }
         let done = match job {
             Job::Bios(_) => unreachable!("handled above"),
-            Job::Rom(path) => {
-                rom::load(path, console).and_then(|r| lib.import_as(&r, path, name))
-            }
+            Job::Rom(path) => rom::load(path, console).and_then(|r| lib.import_as(&r, path, name)),
             Job::Discs(g) => lib.import_discs(&g.files, name, &g.name),
         };
         let path = job.label();
@@ -833,7 +834,11 @@ fn tidy(dry_run: bool) -> Result<ExitCode> {
         }
         for (to, text) in &g.plan().writes {
             let verb = if dry_run { "would write" } else { "wrote" };
-            println!("  {verb} {} listing {}", file(to), text.trim().replace('\n', ", "));
+            println!(
+                "  {verb} {} listing {}",
+                file(to),
+                text.trim().replace('\n', ", ")
+            );
         }
         if g.plan().meta {
             let verb = if dry_run { "would drop" } else { "dropped" };

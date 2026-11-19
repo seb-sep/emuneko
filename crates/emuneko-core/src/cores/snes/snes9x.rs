@@ -87,8 +87,8 @@ impl SnesCore {
 mod tests {
     use super::*;
     use crate::cores::Core;
-    use crate::pad::PadState;
     use crate::cores::status_line;
+    use crate::pad::PadState;
     use crate::saves::{MemStore, SETTLE_FRAMES};
 
     /// `tests/roms/sramcount`: a boot counter in SRAM; the bottom half of

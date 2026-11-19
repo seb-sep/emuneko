@@ -1,6 +1,6 @@
 # Plan: PS1 support with Beetle PSX (part 3)
 
-Status: steps 1 to 6 are done (see "Progress" at the end); the rest is plan only. Depends on
+Status: steps 1 to 7 are done (see "Progress" at the end); the rest is plan only. Depends on
 [`libretro-scaffolding.md`](libretro-scaffolding.md) (parts 1 and 2) being
 done: `libretro-build`, `libretro-sys` and the generic
 `LibretroFrontend<K>`.
@@ -404,3 +404,15 @@ Differences from 3e:
   tree, and Beetle PSX's GPL-2.0 license note. `next_disc` is in the
   hotkey line; `config.example.toml` got it in step 5 and `[bind.ps1]` in
   step 3.
+
+### Step 7 as built
+
+- `MAX_OBJECT` in `src/sync/s3.rs` is 4 GiB; uploads stay single-part. A
+  transfer still holds the whole object in memory, so a 700 MB disc image
+  takes that much RAM while it moves (streaming bodies would need a change
+  to `Remote`; not done).
+- `Files::stat` (default: read and hash) and `Files::scanned`; `scan` uses
+  them. `Dir::stat` hashes in 64 KiB pieces, so a scan no longer holds files
+  in memory. `Dir::with_cache` remembers MD5s by size and modified time in
+  `~/.emuneko/sync-md5.json`; files modified in the last 5 seconds are not
+  remembered, and a damaged cache file is just empty.

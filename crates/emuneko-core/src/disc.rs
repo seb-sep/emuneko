@@ -72,7 +72,8 @@ pub fn cue_files(text: &str, cue: &Path) -> Result<Vec<PathBuf>> {
         let name = if let Some(q) = rest.strip_prefix('"') {
             q.split('"').next().unwrap_or("")
         } else {
-            rest.rsplit_once(char::is_whitespace).map_or(rest, |(n, _)| n)
+            rest.rsplit_once(char::is_whitespace)
+                .map_or(rest, |(n, _)| n)
         };
         let p = contained(name, cue)?;
         if !out.contains(&p) {
@@ -166,8 +167,8 @@ pub fn fingerprint_discs(all: &[Disc]) -> Result<(u32, u64)> {
             crc.update(&text);
         }
         for file in disc.files() {
-            let f = std::fs::File::open(file)
-                .with_context(|| format!("reading {}", file.display()))?;
+            let f =
+                std::fs::File::open(file).with_context(|| format!("reading {}", file.display()))?;
             let size = f.metadata()?.len();
             let mut head = Vec::with_capacity(SAMPLE);
             f.take(SAMPLE as u64).read_to_end(&mut head)?;
@@ -306,7 +307,10 @@ mod tests {
     #[test]
     fn disc_tags_come_off_names() {
         let t = |s: &str| split_disc_tag(s);
-        assert_eq!(t("Final Fantasy VII (USA) (Disc 2).cue"), ("Final Fantasy VII (USA)".into(), Some(2)));
+        assert_eq!(
+            t("Final Fantasy VII (USA) (Disc 2).cue"),
+            ("Final Fantasy VII (USA)".into(), Some(2))
+        );
         assert_eq!(t("FF7 (Disk 3 of 3).chd"), ("FF7".into(), Some(3)));
         assert_eq!(t("Foo (Disc 1) (USA).cue"), ("Foo (USA)".into(), Some(1)));
         assert_eq!(t("Foo (USA).cue"), ("Foo (USA)".into(), None));
@@ -318,7 +322,13 @@ mod tests {
         let cue = "FILE \"Game (Track 1).bin\" BINARY\n  TRACK 01 MODE2/2352\n\
                    FILE Game2.bin BINARY\nFILE \"Game (Track 1).bin\" BINARY\n";
         let f = cue_files(cue, Path::new("x.cue")).unwrap();
-        assert_eq!(f, [PathBuf::from("Game (Track 1).bin"), PathBuf::from("Game2.bin")]);
+        assert_eq!(
+            f,
+            [
+                PathBuf::from("Game (Track 1).bin"),
+                PathBuf::from("Game2.bin")
+            ]
+        );
         assert!(cue_files("FILE \"../x.bin\" BINARY", Path::new("x.cue")).is_err());
         assert!(cue_files("FILE \"/x.bin\" BINARY", Path::new("x.cue")).is_err());
         assert!(cue_files("REM nothing", Path::new("x.cue")).is_err());
@@ -339,7 +349,14 @@ mod tests {
         assert_eq!(g.len(), 4);
         assert_eq!(g[0].name, "List");
         let ff7 = g.iter().find(|g| g.name == "FF7").unwrap();
-        assert_eq!(ff7.files, [p("FF7 (Disc 1).cue"), p("FF7 (Disc 2).cue"), p("FF7 (Disc 3).cue")]);
+        assert_eq!(
+            ff7.files,
+            [
+                p("FF7 (Disc 1).cue"),
+                p("FF7 (Disc 2).cue"),
+                p("FF7 (Disc 3).cue")
+            ]
+        );
         assert!(g.iter().any(|g| g.name == "Solo"));
         assert!(group(&[p("A (Disc 1).cue"), p("a (disc 1).chd")]).is_err());
     }

@@ -60,7 +60,6 @@ core!(xrgb, "api_fake_xrgb.rs");
 core!(rgb565, "api_fake_565.rs");
 core!(rgb1555, "api_fake_1555.rs");
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

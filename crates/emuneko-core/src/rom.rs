@@ -149,7 +149,10 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
 /// browser), named `name`: by extension, then by header for an unknown
 /// one. A `.zip` is opened and its first ROM taken.
 pub fn from_bytes(name: &str, data: Vec<u8>, force: Option<Console>) -> Result<Rom> {
-    if force.or(Console::from_file_name(name)).is_some_and(Console::is_disc) {
+    if force
+        .or(Console::from_file_name(name))
+        .is_some_and(Console::is_disc)
+    {
         bail!("{name}: disc games can't be played from memory (the terminal app has PS1)");
     }
     Ok(identify(name, name.to_owned(), data, force, "", true)?.rom)

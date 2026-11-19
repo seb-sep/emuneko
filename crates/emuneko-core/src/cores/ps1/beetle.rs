@@ -215,9 +215,7 @@ mod tests_with_bios {
         let cue = dir.0.join(format!("{name}.cue"));
         std::fs::write(
             &cue,
-            format!(
-                "FILE \"{name}.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"
-            ),
+            format!("FILE \"{name}.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"),
         )
         .unwrap();
         cue
@@ -269,7 +267,10 @@ mod tests_with_bios {
         let d = Dir::new("boot");
         let store = MemStore::default();
         let mut core = load(&blank_disc(&d), &sys, &store);
-        assert_eq!(core.emulator().split(' ').take(2).collect::<Vec<_>>(), ["Beetle", "PSX"]);
+        assert_eq!(
+            core.emulator().split(' ').take(2).collect::<Vec<_>>(),
+            ["Beetle", "PSX"]
+        );
         let mut sound = false;
         let mut sizes = std::collections::BTreeSet::new();
         for _ in 0..240 {
@@ -283,7 +284,12 @@ mod tests_with_bios {
         // The logo is on screen: some non-black pixels, and no margins
         // (overscan is cropped to 640 or 256 .. 368 wide).
         let f = core.frame();
-        assert!(f.width() <= 640 && f.height() >= 240, "{}x{}", f.width(), f.height());
+        assert!(
+            f.width() <= 640 && f.height() >= 240,
+            "{}x{}",
+            f.width(),
+            f.height()
+        );
         assert!((0..f.height()).any(|y| f.row(y).chunks(4).any(|p| p[..3] != [0, 0, 0])));
         assert!(!sizes.is_empty());
     }

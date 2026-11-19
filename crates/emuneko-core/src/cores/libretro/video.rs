@@ -110,7 +110,10 @@ mod tests {
     #[test]
     fn xrgb8888_ignores_x() {
         let px = |v: u32| v.to_ne_bytes();
-        let src: Vec<u8> = [0x00FF8000u32, 0xFF010203].iter().flat_map(|v| px(*v)).collect();
+        let src: Vec<u8> = [0x00FF8000u32, 0xFF010203]
+            .iter()
+            .flat_map(|v| px(*v))
+            .collect();
         let mut out = vec![];
         assert!(convert(XRGB8888, &src, 2, 1, 8, &mut out));
         assert_eq!(out, [0xFF, 0x80, 0x00, 255, 1, 2, 3, 255]);
@@ -133,7 +136,10 @@ mod tests {
     fn bad_input_is_refused() {
         let mut out = vec![1, 2, 3];
         assert!(!convert(RGB565, &[0; 7], 2, 2, 4, &mut out), "too short");
-        assert!(!convert(RGB565, &[0; 8], 2, 2, 2, &mut out), "pitch under a row");
+        assert!(
+            !convert(RGB565, &[0; 8], 2, 2, 2, &mut out),
+            "pitch under a row"
+        );
         let xrgb2101010 = r::retro_pixel_format_RETRO_PIXEL_FORMAT_XRGB2101010;
         assert!(!convert(xrgb2101010, &[0; 8], 2, 1, 8, &mut out));
         assert_eq!(out, [1, 2, 3], "untouched");

@@ -103,7 +103,10 @@ fn take_log(api: &r::RetroApi) -> String {
     let mut buf = vec![0 as std::ffi::c_char; 4096];
     // SAFETY: `buf` is 4096 writable bytes, and the shim NUL-terminates.
     let n = unsafe { (api.take_log)(buf.as_mut_ptr(), buf.len()) };
-    let bytes: Vec<u8> = buf[..n.min(buf.len() - 1)].iter().map(|&c| c as u8).collect();
+    let bytes: Vec<u8> = buf[..n.min(buf.len() - 1)]
+        .iter()
+        .map(|&c| c as u8)
+        .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -265,11 +268,7 @@ impl<K: LibretroCore> LibretroFrontend<K> {
     /// Load `content` and power on, with `battery`'s save in the core's
     /// save memory if the game has any. Waits if another thread has this
     /// core running.
-    pub fn load_content(
-        content: Content,
-        battery: Battery,
-        opts: LoadOptions,
-    ) -> Result<Self> {
+    pub fn load_content(content: Content, battery: Battery, opts: LoadOptions) -> Result<Self> {
         let api = K::api();
         let slot = K::slot();
         let shared = Box::new(Shared::new::<K>(&opts)?);
