@@ -198,9 +198,32 @@ fn snapshots_in(dir: &Path) -> Result<Vec<Snapshot>> {
     Ok(out)
 }
 
-/// A path in `dir` for a new snapshot taken at `at`, not yet taken.
-pub fn new_snapshot_path(dir: &Path, at: jiff::Timestamp) -> PathBuf {
-    let stamp = at.strftime(STAMP).to_string();
+/// After the time in an automatic snapshot's name.
+const AUTO: &str = "-auto";
+
+impl Snapshot {
+    /// Taken automatically (see [`prune_auto_snapshots`]).
+    pub fn is_auto(&self) -> bool {
+        self.stamp.contains(&format!("Z{AUTO}"))
+    }
+}
+
+/// Delete all but the newest `keep` automatic snapshots in `dir`.
+pub fn prune_auto_snapshots(dir: &Path, keep: usize) -> Result<()> {
+    for s in snapshots_in(dir)?
+        .into_iter()
+        .filter(Snapshot::is_auto)
+        .skip(keep)
+    {
+        fs::remove_file(&s.path).with_context(|| format!("deleting {}", s.path.display()))?;
+    }
+    Ok(())
+}
+
+/// A path in `dir` for a new snapshot taken at `at`, not yet taken;
+/// `auto`: an automatic one, `<UTC time>-auto.ens`.
+pub fn new_snapshot_path(dir: &Path, at: jiff::Timestamp, auto: bool) -> PathBuf {
+    let stamp = format!("{}{}", at.strftime(STAMP), if auto { AUTO } else { "" });
     let mut path = dir.join(format!("{stamp}.{SNAPSHOT_EXT}"));
     let mut n = 2;
     while path.exists() {
@@ -1040,7 +1063,7 @@ mod tests {
             "2026-11-06T09:00:00Z",
             "2026-11-07T15:04:05Z",
         ] {
-            let p = new_snapshot_path(&dir, at(t));
+            let p = new_snapshot_path(&dir, at(t), false);
             fs::write(&p, b"x").unwrap();
             made.push(p.file_stem().unwrap().to_string_lossy().into_owned());
         }
@@ -1058,7 +1081,11 @@ mod tests {
         fs::write(dir.join("x.ens.tmp"), b"x").unwrap();
         // Ten in a second sort by number, not text.
         for _ in 4..=10 {
-            fs::write(new_snapshot_path(&dir, at("2026-11-07T15:04:05Z")), b"x").unwrap();
+            fs::write(
+                new_snapshot_path(&dir, at("2026-11-07T15:04:05Z"), false),
+                b"x",
+            )
+            .unwrap();
         }
         let stamps: Vec<String> = g
             .snapshots()
@@ -1214,6 +1241,33 @@ mod tests {
         assert_eq!(i.copied_save, Some(d.join("Game.sav")));
         assert_eq!(fs::read(i.game.save()).unwrap(), b"progress");
         assert!(d.join("Game.sav").exists(), "the original is left alone");
+    }
+
+    #[test]
+    fn only_the_newest_auto_snapshots_are_kept() {
+        let d = tmpdir("auto");
+        let at = |t: &str| t.parse::<jiff::Timestamp>().unwrap();
+        let manual = new_snapshot_path(&d, at("2026-11-22T01:00:00Z"), false);
+        fs::write(&manual, b"x").unwrap();
+        for t in ["03:00", "03:10", "03:20", "03:30"] {
+            let p = new_snapshot_path(&d, at(&format!("2026-11-22T{t}:00Z")), true);
+            fs::write(p, b"x").unwrap();
+        }
+        prune_auto_snapshots(&d, 2).unwrap();
+        let left: Vec<String> = snapshots_in(&d)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.stamp)
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "2026-11-22T03-30-00Z-auto",
+                "2026-11-22T03-20-00Z-auto",
+                "2026-11-22T01-00-00Z"
+            ]
+        );
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// Every file under `dir` and its contents, to check nothing changed.

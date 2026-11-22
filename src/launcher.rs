@@ -593,7 +593,7 @@ mod tests {
                 fs::create_dir_all(&dir).unwrap();
                 for t in ["2026-11-07T10:00:00Z", "2026-11-08T04:45:35Z"] {
                     let at = t.parse().unwrap();
-                    fs::write(library::new_snapshot_path(&dir, at), b"x").unwrap();
+                    fs::write(library::new_snapshot_path(&dir, at, false), b"x").unwrap();
                 }
             }
         }
@@ -680,7 +680,11 @@ mod tests {
         // A new snapshot appears (taken while playing): still on the same one.
         let g = lib.lookup("mega man x", None).unwrap();
         let at = "2026-11-09T00:00:00Z".parse().unwrap();
-        fs::write(library::new_snapshot_path(&g.snapshot_dir(), at), b"x").unwrap();
+        fs::write(
+            library::new_snapshot_path(&g.snapshot_dir(), at, false),
+            b"x",
+        )
+        .unwrap();
         let t2 = Tree::read(&lib, None, Some(&t)).unwrap();
         assert_eq!(t2.ident(t2.cursor), before);
         assert_eq!(names(&t2)[4], "2026-11-09T00-00-00Z");

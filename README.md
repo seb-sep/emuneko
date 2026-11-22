@@ -483,9 +483,12 @@ games have nowhere to keep one, so the key just says that.
 `emuneko play NAME -s` (`--snapshot`) starts from the latest instead of
 booting; `-s TIME` from the one with that time, or the only one whose time
 starts that way (`-s 2026-11-07T15`; `:` works for `-`). `emuneko play -s NAME`
-works too. `emuneko list NAME` shows a game's snapshots. Nothing is
-snapshotted automatically, not even the game you're leaving when you load
-one: taking one is always up to you.
+works too. `emuneko list NAME` shows a game's snapshots.
+
+By default nothing is snapshotted automatically. With `on_quit = true` in
+the config's `[snapshots]` section, quitting takes one, named
+`<UTC time>-auto.ens`; only the newest `keep` (3) of those are kept, and
+snapshots from the key are never deleted.
 
 Restoring brings the cartridge's save memory back to what it was too, and
 the battery save follows it (on the GBA right away, on the NES and SNES once
