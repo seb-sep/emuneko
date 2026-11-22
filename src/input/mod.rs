@@ -29,7 +29,8 @@ use emuneko_core::pad::{PadButton, PadState};
 // --------------------------------------------------------------------------
 
 named_enum! {
-    /// Emulator commands, on key press. Ctrl+C always quits too.
+    /// Emulator commands, on key press (fast_forward: while held). Ctrl+C
+    /// always quits too.
     pub enum Command {
         /// Quit emuneko.
         Quit = "quit",
@@ -44,6 +45,9 @@ named_enum! {
         Snapshot = "snapshot",
         /// Swap to the game's next disc (a multi-disc game; wraps around).
         NextDisc = "next_disc",
+        /// Run the game at 4x speed while the key is held (audio plays
+        /// every 4th frame).
+        FastForward = "fast_forward",
     }
 }
 
@@ -56,6 +60,7 @@ impl Command {
             Command::ToggleStats => &["tab"],
             Command::Snapshot => &["t"],
             Command::NextDisc => &["f6"],
+            Command::FastForward => &[],
         }
     }
 }

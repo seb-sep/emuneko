@@ -271,7 +271,7 @@ them: `U`/`I` above `J`/`K` (B/A) on the right hand, and `C`/`V` continuing the
 above B and A (the face buttons' shape on the controller), and moves L and R
 out to `Y`/`O` on either side of them (`C`/`V` too, as on the GBA).
 
-`P` pause · `R` reset · `Tab` toggle stats line · `T` take a snapshot ([Snapshots](#snapshots)) · `F6` next disc ([PlayStation](#playstation)) · `Q` / `Esc` / `Ctrl-C` quit
+`P` pause · `R` reset · `fast_forward` (no default key) hold for 4x speed · `Tab` toggle stats line · `T` take a snapshot ([Snapshots](#snapshots)) · `F6` next disc ([PlayStation](#playstation)) · `Q` / `Esc` / `Ctrl-C` quit
 
 Bindings can be changed in the config file; see [Configuration](#configuration).
 
