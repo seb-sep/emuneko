@@ -21,7 +21,8 @@
 # may be bound once across [commands] and the console's pad; a key bound
 # twice is an error.
 
-# Emulator commands, on key press. Ctrl+C always quits too.
+# Emulator commands, on key press (fast_forward: while held). Ctrl+C
+# always quits too.
 [commands]
 # Quit emuneko.
 quit = ["escape", "q"]
@@ -36,6 +37,9 @@ stats = ["tab"]
 snapshot = ["t"]
 # Swap to the game's next disc (a multi-disc game; wraps around).
 next_disc = ["f6"]
+# Run the game at 4x speed while the key is held (audio plays
+# every 4th frame).
+fast_forward = []
 
 # Video output. The matching command-line flags override these.
 [graphics]

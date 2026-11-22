@@ -36,6 +36,8 @@ use emuneko_core::pad::{PadButton, PadState};
 
 /// How long a status-line notice (a snapshot taken, say) stays up.
 const NOTICE_FOR: Duration = Duration::from_secs(3);
+/// Frames emulated per paced frame while the fast-forward key is held.
+const FAST_FORWARD: u32 = 4;
 
 /// Sample rate for `--dump-wav`.
 const DUMP_RATE: u32 = 48_000;
@@ -1256,6 +1258,8 @@ fn run<C: Core>(
     let mut need_clear = true;
     let mut last_size = (0, 0);
     let mut paused = false;
+    // Fast-forward key held: FAST_FORWARD frames per paced frame.
+    let mut fast = false;
     let mut show_stats = true;
     let mut pad = PadState::default();
     let mut trace = InputTrace::open()?;
@@ -1289,9 +1293,13 @@ fn run<C: Core>(
         }
         for ev in &events {
             match ev {
-                TermEvent::Focus(false) => input.release_all(),
+                TermEvent::Focus(false) => {
+                    input.release_all();
+                    fast = false;
+                }
                 TermEvent::Focus(true) => {}
                 TermEvent::Key(k) => match input.command(k) {
+                    Some(Command::FastForward) => fast = k.edge == Edge::Down,
                     Some(cmd) => {
                         if k.edge != Edge::Down {
                             continue;
@@ -1330,6 +1338,7 @@ fn run<C: Core>(
                                 }
                                 notice = Some((msg, Instant::now() + NOTICE_FOR));
                             }
+                            Command::FastForward => unreachable!(),
                         }
                     }
                     None => input.apply(k),
@@ -1371,10 +1380,18 @@ fn run<C: Core>(
         }
         if !paused {
             pad = sampled;
-            if let Some(a) = core.step(pad)?.audio {
-                pacer.push(&a);
+            // Only the last frame's audio is queued, so the pacer still
+            // waits one frame's worth and the extra frames come for free.
+            let steps = if fast { FAST_FORWARD } else { 1 };
+            for i in 1..=steps {
+                let audio = core.step(pad)?.audio;
+                if i == steps
+                    && let Some(a) = audio
+                {
+                    pacer.push(&a);
+                }
             }
-            win_frames += 1;
+            win_frames += steps;
         }
 
         // Skip drawing (but keep emulating) if we've fallen more than a frame behind.
@@ -1410,7 +1427,13 @@ fn run<C: Core>(
                     pacer.label(),
                     last.bytes,
                     hb.detail(),
-                    if paused { " | PAUSED" } else { "" },
+                    if paused {
+                        " | PAUSED"
+                    } else if fast {
+                        " | FAST"
+                    } else {
+                        ""
+                    },
                 );
                 let line: String = line.chars().take(tc as usize).collect();
                 write!(
