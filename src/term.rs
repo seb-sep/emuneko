@@ -16,6 +16,43 @@ use std::{
 };
 
 // --------------------------------------------------------------------------
+// Quit signals
+// --------------------------------------------------------------------------
+
+static QUIT_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_quit_signal(_: libc::c_int) {
+    QUIT_SIGNAL.store(true, Ordering::Relaxed);
+}
+
+/// While alive, SIGHUP (the terminal was closed) and SIGTERM set
+/// [`quit_signal`] instead of killing the process, so a game quits normally.
+pub struct QuitSignals {
+    old: [(libc::c_int, libc::sighandler_t); 2],
+}
+
+impl QuitSignals {
+    pub fn install() -> QuitSignals {
+        QUIT_SIGNAL.store(false, Ordering::Relaxed);
+        let handler = on_quit_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        let old = [libc::SIGHUP, libc::SIGTERM].map(|s| (s, unsafe { libc::signal(s, handler) }));
+        QuitSignals { old }
+    }
+}
+
+impl Drop for QuitSignals {
+    fn drop(&mut self) {
+        for (s, h) in self.old {
+            unsafe { libc::signal(s, h) };
+        }
+    }
+}
+
+pub fn quit_signal() -> bool {
+    QUIT_SIGNAL.load(Ordering::Relaxed)
+}
+
+// --------------------------------------------------------------------------
 // Escape sequences
 // --------------------------------------------------------------------------
 

@@ -60,6 +60,15 @@ renderer = "auto"
 #   "direct"  zlib + base64 inline in the escape codes; works over SSH.
 kitty_transmit = "auto"
 
+# Automatic snapshots of library games, named <UTC time>-auto.ens. Only the
+# newest `keep` of them are kept; snapshots taken with the snapshot key are
+# never deleted.
+[snapshots]
+# Take one when quitting the game, including by closing the terminal.
+on_quit = false
+# How many automatic snapshots to keep per game, at least 1.
+keep = 3
+
 # Library sync with a bucket on Cloudflare R2 (or any S3-compatible store),
 # for `emuneko sync`. It's off until endpoint and bucket are set. The access
 # key itself never goes here: `credentials` says where it comes from (see

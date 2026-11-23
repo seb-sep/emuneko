@@ -317,6 +317,9 @@ fn launch(args: &Args) -> Result<ExitCode> {
         let message = play(&pick.game.rom, Some(save), args, Some(in_lib))
             .err()
             .map(|e| format!("{name}: {e:#}"));
+        if term::quit_signal() {
+            return Ok(ExitCode::SUCCESS);
+        }
         tree = launcher::Tree::read(&lib, args.console, Some(&tree))?;
         tree.message = message;
     }
@@ -505,7 +508,12 @@ fn restore_snapshot<C: Core>(
 }
 
 /// Take a snapshot of `core` into the game's snapshots folder; its stamp.
-fn take_snapshot<C: Core>(core: &mut C, snap: &SnapshotCtx) -> Result<String> {
+/// `auto_keep`: an automatic one, keeping only that many of those.
+fn take_snapshot<C: Core>(
+    core: &mut C,
+    snap: &SnapshotCtx,
+    auto_keep: Option<usize>,
+) -> Result<String> {
     let lib = snap.lib.as_ref().context(
         "snapshots are kept with library games; `emuneko load` this ROM and `emuneko play` it",
     )?;
@@ -520,9 +528,12 @@ fn take_snapshot<C: Core>(core: &mut C, snap: &SnapshotCtx) -> Result<String> {
     };
     std::fs::create_dir_all(&lib.snapshots)
         .with_context(|| format!("creating {}", lib.snapshots.display()))?;
-    let path = library::new_snapshot_path(&lib.snapshots, now);
+    let path = library::new_snapshot_path(&lib.snapshots, now, auto_keep.is_some());
     saves::file::write_atomic(&path, &emuneko_core::snapshot::encode(&header, &state))
         .with_context(|| format!("writing {}", path.display()))?;
+    if let Some(keep) = auto_keep {
+        library::prune_auto_snapshots(&lib.snapshots, keep)?;
+    }
     Ok(path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -1194,6 +1205,8 @@ fn restore_terminal() {
     term::teardown(&graphics::kitty::shutdown());
 }
 
+/// [`play_loop`], then the snapshot on quit, also when the terminal was
+/// closed or SIGTERM arrived (see [`term::QuitSignals`]).
 fn run<C: Core>(
     core: &mut C,
     args: &Args,
@@ -1202,7 +1215,28 @@ fn run<C: Core>(
 ) -> Result<()> {
     // Config errors print before the alternate screen, like audio errors.
     let (config, path) = config::Config::load(args.config.as_deref())?;
-    let keymap = cores::keymap::<C::Button>(&config).with_context(|| match &path {
+    let _signals = term::QuitSignals::install();
+    let played = match play_loop(core, args, snap, notice, &config, path.as_deref()) {
+        // Writing to a closed terminal fails; that's still a quit.
+        Err(_) if term::quit_signal() => Ok(()),
+        r => r,
+    };
+    let auto = config.snapshots();
+    if played.is_ok() && auto.on_quit() && snap.lib.is_some() {
+        take_snapshot(core, snap, Some(auto.keep())).context("taking the snapshot on quit")?;
+    }
+    played
+}
+
+fn play_loop<C: Core>(
+    core: &mut C,
+    args: &Args,
+    snap: &SnapshotCtx,
+    notice: Option<String>,
+    config: &config::Config,
+    path: Option<&Path>,
+) -> Result<()> {
+    let keymap = cores::keymap::<C::Button>(config).with_context(|| match path {
         Some(p) => format!("in config {}", p.display()),
         None => "in built-in bindings".into(),
     })?;
@@ -1279,6 +1313,9 @@ fn run<C: Core>(
     let mut render_ms = 0.0;
 
     'main: loop {
+        if term::quit_signal() {
+            break 'main;
+        }
         // ---- input ----
         tty_bytes.clear();
         if !session.term.tty.read_available(&mut tty_bytes)? {
@@ -1319,7 +1356,7 @@ fn run<C: Core>(
                                 need_clear = true;
                             }
                             Command::Snapshot => {
-                                let msg = match take_snapshot(core, snap) {
+                                let msg = match take_snapshot(core, snap, None) {
                                     Ok(stamp) => format!("snapshot {stamp} saved"),
                                     Err(e) => format!("no snapshot: {e:#}"),
                                 };
@@ -1583,7 +1620,7 @@ mod snapshot_tests {
             for _ in 0..30 {
                 core.step(PadState::default())?;
             }
-            let stamp = take_snapshot(&mut core, &snap)?;
+            let stamp = take_snapshot(&mut core, &snap, None)?;
             let path = dir.join(format!("{stamp}.ens"));
             let file = std::fs::read(&path)?;
             assert!(file.starts_with(b"EMUNEKO\x1a"));
@@ -1616,7 +1653,7 @@ mod snapshot_tests {
             // Detached: nowhere to keep one.
             let mut detached = ctx(&dir, crc);
             detached.lib = None;
-            assert!(take_snapshot(&mut core, &detached).is_err());
+            assert!(take_snapshot(&mut core, &detached, None).is_err());
             Ok(())
         }
     }

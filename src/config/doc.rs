@@ -13,7 +13,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::bindings::defaults_minus;
-use super::{Binding, Config, Console, GRAPHICS, RULES, SYNC, commands, section_doc};
+use super::{Binding, Config, Console, GRAPHICS, RULES, SNAPSHOTS, SYNC, commands, section_doc};
 use crate::input::keys::{KEY_NAME_HELP, PhysKey, named_keys};
 use emuneko_core::named::doc_lines;
 
@@ -141,6 +141,17 @@ fn body(cfg: &Config, consoles: &[Console], marks: bool) -> Result<String> {
     }
 
     out.push('\n');
+    comment(&mut out, &clean(section_doc("snapshots")));
+    out.push_str("[snapshots]\n");
+    for k in SNAPSHOTS {
+        comment(&mut out, &clean(k.doc));
+        match (k.get)(cfg.snapshots()) {
+            Some((v, line)) => entry(&mut out, k.key, &v, mark(from_line(Some(line)))),
+            None => entry(&mut out, k.key, k.default, mark("default".into())),
+        }
+    }
+
+    out.push('\n');
     comment(&mut out, &clean(section_doc("sync")));
     out.push_str("[sync]\n");
     for k in SYNC {
@@ -229,6 +240,12 @@ flags override the file, which overrides the defaults.
             }
         }
         out.push('\n');
+    }
+
+    heading(&mut out, "[snapshots]");
+    paragraph(&mut out, &clean(section_doc("snapshots")));
+    for k in SNAPSHOTS {
+        knob(&mut out, k.key, k.default, k.doc);
     }
 
     heading(&mut out, "[sync]");
@@ -407,6 +424,14 @@ mod tests {
                 assert!(has_doc(b.doc));
             }
         }
+        for k in SNAPSHOTS {
+            assert!(
+                g.contains(&format!("  {} = ", k.key)),
+                "snapshots.{}",
+                k.key
+            );
+            assert!(has_doc(k.doc), "snapshots.{}", k.key);
+        }
         for k in SYNC {
             assert!(g.contains(&format!("  {} = ", k.key)), "sync.{}", k.key);
             assert!(has_doc(k.doc), "sync.{}", k.key);
@@ -433,6 +458,12 @@ mod tests {
         }
         for s in GRAPHICS {
             assert_eq!((s.get)(cfg.graphics()).map(|v| v.0), Some((s.default)()));
+        }
+        for k in SNAPSHOTS {
+            assert_eq!(
+                (k.get)(cfg.snapshots()).map(|v| v.0),
+                Some(k.default.into())
+            );
         }
         for k in SYNC {
             assert_eq!((k.get)(cfg.sync()).map(|v| v.0), k.default);

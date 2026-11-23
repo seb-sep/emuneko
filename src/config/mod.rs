@@ -63,6 +63,13 @@ const GRAPHICS_DOC: &str = "\
 Video output. The matching command-line flags override these.
 ";
 
+/// `[snapshots]`'s doc.
+const SNAPSHOTS_DOC: &str = "\
+Automatic snapshots of library games, named <UTC time>-auto.ens. Only the
+newest `keep` of them are kept; snapshots taken with the snapshot key are
+never deleted.
+";
+
 /// `[sync]`'s doc.
 const SYNC_DOC: &str = "\
 Library sync with a bucket on Cloudflare R2 (or any S3-compatible store),
@@ -81,6 +88,7 @@ used, but all of them are checked.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("commands", Command::DOC),
     ("graphics", GRAPHICS_DOC),
+    ("snapshots", SNAPSHOTS_DOC),
     ("sync", SYNC_DOC),
     ("bind", BIND_DOC),
 ];
@@ -102,7 +110,24 @@ pub struct Config {
     /// `[bind.<console>]` section names, each with its line.
     consoles: Vec<(String, usize)>,
     graphics: Graphics,
+    snapshots: Snapshots,
     sync: Sync,
+}
+
+/// `[snapshots]`: each value the file sets, with its line.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Snapshots {
+    pub on_quit: Option<(bool, usize)>,
+    pub keep: Option<(u32, usize)>,
+}
+
+impl Snapshots {
+    pub fn on_quit(&self) -> bool {
+        self.on_quit.is_some_and(|v| v.0)
+    }
+    pub fn keep(&self) -> usize {
+        self.keep.map_or(3, |v| v.0 as usize)
+    }
 }
 
 /// `[graphics]`: each value the file sets, with its line.
@@ -157,8 +182,16 @@ pub fn r2_account(endpoint: &str) -> Option<String> {
 struct Raw {
     commands: BTreeMap<Spanned<Command>, Keys>,
     graphics: RawGraphics,
+    snapshots: RawSnapshots,
     sync: RawSync,
     bind: BTreeMap<Spanned<String>, IgnoredAny>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawSnapshots {
+    on_quit: Option<Spanned<bool>>,
+    keep: Option<Spanned<u32>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -223,6 +256,35 @@ fn named<T: Named>(v: Option<(T, usize)>) -> Option<(&'static str, usize)> {
 pub const GRAPHICS: &[Setting] = &[
     Setting::of::<RendererMode>("renderer", |g| named(g.renderer)),
     Setting::of::<TransmitMode>("kitty_transmit", |g| named(g.kitty_transmit)),
+];
+
+/// One `[snapshots]` key, with its default as TOML.
+pub struct SnapshotKey {
+    pub key: &'static str,
+    pub doc: &'static str,
+    pub default: &'static str,
+    /// The file's value as TOML, and its line, if set.
+    pub get: fn(&Snapshots) -> Option<(String, usize)>,
+}
+
+fn toml_get<T: ToString>(v: Option<(T, usize)>) -> Option<(String, usize)> {
+    v.map(|(v, l)| (v.to_string(), l))
+}
+
+/// Every `[snapshots]` key, in file order.
+pub const SNAPSHOTS: &[SnapshotKey] = &[
+    SnapshotKey {
+        key: "on_quit",
+        doc: "Take one when quitting the game, including by closing the terminal.",
+        default: "false",
+        get: |s| toml_get(s.on_quit),
+    },
+    SnapshotKey {
+        key: "keep",
+        doc: "How many automatic snapshots to keep per game, at least 1.",
+        default: "3",
+        get: |s| toml_get(s.keep),
+    },
 ];
 
 /// One `[sync]` key. Its values are free-form strings, so unlike
@@ -439,6 +501,7 @@ impl Config {
             .collect();
         consoles.sort_by_key(|c| c.1);
         let g = raw.graphics;
+        let sn = raw.snapshots;
         let s = raw.sync;
         Ok(Config {
             text: text.to_owned(),
@@ -447,6 +510,10 @@ impl Config {
             graphics: Graphics {
                 renderer: g.renderer.map(|s| at(text, s)),
                 kitty_transmit: g.kitty_transmit.map(|s| at(text, s)),
+            },
+            snapshots: Snapshots {
+                on_quit: sn.on_quit.map(|v| at(text, v)),
+                keep: sn.keep.map(|v| at(text, v)),
             },
             sync: Sync {
                 endpoint: s.endpoint.map(|v| at(text, v)),
@@ -468,6 +535,11 @@ impl Config {
     /// `[graphics] renderer`, if set.
     pub fn renderer(&self) -> Option<RendererMode> {
         self.graphics.renderer.map(|(v, _)| v)
+    }
+
+    /// `[snapshots]`, as the file has it.
+    pub fn snapshots(&self) -> &Snapshots {
+        &self.snapshots
     }
 
     /// `[sync]`, as the file has it.
@@ -552,6 +624,9 @@ impl Config {
     pub fn problems(&self, consoles: &[Console]) -> Vec<anyhow::Error> {
         let names: Vec<&str> = consoles.iter().map(|c| c.name).collect();
         let mut out = self.unknown_consoles(&names);
+        if let Some((0, line)) = self.snapshots.keep {
+            out.push(anyhow!("snapshots.keep (line {line}) must be at least 1"));
+        }
         out.extend(self.sync_problems());
         for c in consoles {
             if let Err(e) = (c.bindings)(self) {
