@@ -48,6 +48,9 @@ named_enum! {
         /// Run the game at 4x speed while the key is held (audio plays
         /// every 4th frame).
         FastForward = "fast_forward",
+        /// Linked games (`emuneko play GAME --link OTHER`): move the pad
+        /// and the sound to the other game.
+        SwapPlayer = "swap_player",
     }
 }
 
@@ -61,6 +64,7 @@ impl Command {
             Command::Snapshot => &["t"],
             Command::NextDisc => &["f6"],
             Command::FastForward => &[],
+            Command::SwapPlayer => &["`"],
         }
     }
 }

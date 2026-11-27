@@ -320,6 +320,77 @@ impl GbaCore {
     }
 }
 
+/// Running in pieces, for [`GbaLink`](super::GbaLink): it interleaves its
+/// cores a few hundred cycles at a time rather than a frame.
+impl GbaCore {
+    pub(super) fn sio(&self) -> *mut m::GBASIO {
+        // SAFETY: a field of the live GBA.
+        unsafe { &raw mut (*self.gba()).sio }
+    }
+
+    pub(super) fn set_keys(&mut self, pad: PadState<GbaButton>) {
+        let keys = GbaButton::ALL
+            .iter()
+            .filter(|b| pad.contains(**b))
+            .fold(0, |k, &b| k | key_bit(b));
+        let c = self.core.as_ptr();
+        // SAFETY: the core is alive.
+        unsafe { (*c).setKeys.unwrap()(c, keys) };
+    }
+
+    /// Run the CPU up to its next event, and handle it.
+    pub(super) fn run_loop(&mut self) {
+        let c = self.core.as_ptr();
+        // SAFETY: the core is alive and single-threaded.
+        unsafe { (*c).runLoop.unwrap()(c) };
+    }
+
+    /// Frames finished since power on.
+    pub(super) fn frame_counter(&self) -> u32 {
+        let c = self.core.as_ptr();
+        // SAFETY: the core is alive.
+        unsafe { (*c).frameCounter.unwrap()(c) }
+    }
+
+    /// CPU cycles run, wrapping at 2^32 (every 4 minutes or so). mGBA's
+    /// 64-bit `mTimingGlobalTime` only counts in debugger builds.
+    pub(super) fn cycles(&self) -> u32 {
+        // SAFETY: a field of the live GBA.
+        unsafe { m::mTimingCurrentTime(&(*self.gba()).timing) as u32 }
+    }
+
+    /// The mixing rate now; pass it to [`take_audio`](Self::take_audio)
+    /// once the samples it covers are mixed.
+    pub(super) fn audio_rate(&self) -> u32 {
+        self.rate()
+    }
+
+    /// Move the samples mixed since the last call (mixed at `rate`) to
+    /// [`audio`](Self::audio), and follow any change of rate the game
+    /// made. Their format, or `None` with audio off.
+    pub(super) fn take_audio(&mut self, rate: u32) -> Option<AudioFormat> {
+        self.drain_audio();
+        self.sync_audio_rate();
+        self.audio_on.then_some(AudioFormat {
+            sample_rate: rate,
+            channels: Channels::Stereo,
+        })
+    }
+
+    /// What [`take_audio`](Self::take_audio) took: interleaved stereo.
+    pub(super) fn audio(&self) -> &[f32] {
+        &self.audio
+    }
+
+    /// The screen as mGBA has drawn it so far: 240x160 RGBA8, packed.
+    pub(super) fn pixels(&self) -> &[u8] {
+        // SAFETY: reinterpreting the u32 pixels as bytes.
+        unsafe {
+            std::slice::from_raw_parts(self.video.as_ptr().cast::<u8>(), self.video.len() * 4)
+        }
+    }
+}
+
 /// Hooks for the in-crate save tests (`tests_roms`).
 #[cfg(test)]
 impl GbaCore {
@@ -459,28 +530,15 @@ impl Core for GbaCore {
     }
 
     fn step(&mut self, pad: PadState<GbaButton>) -> Result<FrameOutput<'_>> {
-        let keys = GbaButton::ALL
-            .iter()
-            .filter(|b| pad.contains(**b))
-            .fold(0, |k, &b| k | key_bit(b));
-        let c = self.core.as_ptr();
+        self.set_keys(pad);
         // The rate in effect while this frame's samples were mixed.
         let rate = self.rate();
+        let c = self.core.as_ptr();
         // SAFETY: the core is alive and single-threaded.
-        unsafe {
-            (*c).setKeys.unwrap()(c, keys);
-            (*c).runFrame.unwrap()(c);
-        }
-        self.drain_audio();
-        self.sync_audio_rate();
-        let audio = if self.audio_on {
-            let format = AudioFormat {
-                sample_rate: rate,
-                channels: Channels::Stereo,
-            };
-            Some(Samples::new(&self.audio, format)?)
-        } else {
-            None
+        unsafe { (*c).runFrame.unwrap()(c) };
+        let audio = match self.take_audio(rate) {
+            Some(format) => Some(Samples::new(&self.audio, format)?),
+            None => None,
         };
         Ok(FrameOutput {
             video: self.video_frame(),

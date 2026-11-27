@@ -69,7 +69,7 @@ pub struct HalfBlock {
     /// Terminal area available for the image, in cells (from `set_area`).
     area: (usize, usize),
     /// (cols, rows, src_w, src_h) the current layout was computed for.
-    fitted: Option<(usize, usize, usize, usize)>,
+    fitted: Option<(usize, usize, usize, usize, (usize, usize))>,
     /// Output image size in pixels (rows * 2 tall at most) and its placement.
     out_w: usize,
     out_h: usize,
@@ -107,10 +107,11 @@ impl HalfBlock {
         }
     }
 
-    /// Recompute the scaling layout if the terminal area or source size changed.
-    fn fit(&mut self, src_w: usize, src_h: usize) {
+    /// Recompute the scaling layout if the terminal area or source size (or
+    /// its stretch, see [`super::stretch`]) changed.
+    fn fit(&mut self, src_w: usize, src_h: usize, (sx, sy): (usize, usize)) {
         let (cols, rows) = self.area;
-        let key = (cols, rows, src_w, src_h);
+        let key = (cols, rows, src_w, src_h, (sx, sy));
         if self.fitted == Some(key) {
             return;
         }
@@ -120,7 +121,6 @@ impl HalfBlock {
         // pixels. Fit the source into cols x (rows * 2) pixels, preserving
         // aspect (of the square-pixel picture: hi-res frames come out half
         // as wide, their pixel pairs averaged).
-        let (sx, sy) = super::stretch(src_w, src_h);
         let (disp_w, disp_h) = (src_w * sx, src_h * sy);
         let max_w = cols.max(1) as f64;
         let max_h = (rows.max(1) * 2) as f64;
@@ -173,7 +173,7 @@ impl HalfBlock {
     /// Encode a frame as an ANSI byte stream. If `full` is set, every cell is
     /// emitted regardless of the previous frame.
     fn encode(&mut self, frame: &Frame<'_>, full: bool) -> Stats {
-        self.fit(frame.width(), frame.height());
+        self.fit(frame.width(), frame.height(), super::stretch(frame));
         self.scale(frame);
         let out = &mut self.out;
         out.clear();

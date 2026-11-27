@@ -28,7 +28,7 @@ struct report {
 #define REPORT_MAGIC 0x54554D45u /* "EMUT" */
 
 enum { STATE_RUNNING = 0, STATE_PASS = 1, STATE_FAIL = 2 };
-enum { KIND_SRAM = 1, KIND_FLASH64, KIND_FLASH128, KIND_EEPROM512, KIND_EEPROM8K };
+enum { KIND_SRAM = 1, KIND_FLASH64, KIND_FLASH128, KIND_EEPROM512, KIND_EEPROM8K, KIND_LINK };
 enum {
 	STEP_START = 1,
 	STEP_VERIFY_OLD,  /* the previous boot's data didn't read back */
@@ -38,6 +38,8 @@ enum {
 	STEP_VERIFY_NEW,  /* this boot's data didn't read back */
 	STEP_SECTOR,      /* sector erase touched the wrong bytes */
 	STEP_DONE,
+	STEP_LINK_READY,  /* link: waiting for every GBA to be in multiplayer mode */
+	STEP_LINK_XFER,   /* link: a transfer didn't carry both words */
 };
 
 /* The data written on boot `boot` at save offset `i`. */

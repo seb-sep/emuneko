@@ -16,3 +16,6 @@
 #include <mgba/internal/gba/savedata.h>
 // Cartridge overrides (tests force HW_RTC through GBAOverrideApply).
 #include <mgba/internal/gba/overrides.h>
+// The link cable: lockstep between cores in one process (GbaLink).
+#include <mgba/core/lockstep.h>
+#include <mgba/internal/gba/sio/lockstep.h>

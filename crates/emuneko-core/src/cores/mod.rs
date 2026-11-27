@@ -21,7 +21,7 @@ pub mod samples;
 pub mod snes;
 
 pub use frame::{BYTES_PER_PIXEL, Frame, Rect};
-pub use open::{Options, WithCore, open, supported};
+pub use open::{Options, WithCore, open, open_link, supported};
 pub use samples::{AudioFormat, Channels, Samples};
 
 // --------------------------------------------------------------------------
@@ -120,6 +120,12 @@ pub trait Core {
     /// a disc change, as on the console. An error for a game with one disc.
     fn set_disc(&mut self, _i: usize) -> Result<()> {
         anyhow::bail!("this game has one disc")
+    }
+
+    /// Linked consoles ([`gba::GbaLink`]): hand the pad (and the sound) to
+    /// the next one; which that is. An error for a single console.
+    fn swap_player(&mut self) -> Result<String> {
+        anyhow::bail!("only one game is running")
     }
 }
 

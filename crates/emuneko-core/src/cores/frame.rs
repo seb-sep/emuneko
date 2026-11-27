@@ -27,6 +27,9 @@ pub struct Frame<'a> {
     width: usize,
     height: usize,
     pitch: usize,
+    /// Known to have square pixels, whatever its size (see
+    /// [`with_square_pixels`](Self::with_square_pixels)).
+    square: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -51,7 +54,23 @@ impl<'a> Frame<'a> {
             width,
             height,
             pitch,
+            square: false,
         })
+    }
+
+    /// Mark the pixels square. Renderers otherwise go by the size: a frame
+    /// twice as wide as tall (or taller than wide) is taken for a SNES
+    /// hi-res (or interlaced) one, with pixels half as wide (or tall), which
+    /// a wide picture made of several screens isn't.
+    pub fn with_square_pixels(self) -> Self {
+        Self {
+            square: true,
+            ..self
+        }
+    }
+
+    pub fn has_square_pixels(&self) -> bool {
+        self.square
     }
 
     /// A tightly packed frame: `pitch == width * 4`.
@@ -87,7 +106,11 @@ impl<'a> Frame<'a> {
             );
         }
         let start = r.y * self.pitch + r.x * BYTES_PER_PIXEL;
-        Frame::new(&self.data[start..], r.w, r.h, self.pitch)
+        let f = Frame::new(&self.data[start..], r.w, r.h, self.pitch)?;
+        Ok(Frame {
+            square: self.square,
+            ..f
+        })
     }
 }
 
