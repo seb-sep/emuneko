@@ -49,15 +49,18 @@ named_enum! {
     default = Auto;
 }
 
-/// How much to stretch a `w` x `h` frame (horizontally, vertically) to
-/// square pixels. Most frames already are; the SNES's hi-res modes are 512
-/// wide on a 224-line screen (pixels half as wide as tall) and interlace is
-/// 448 lines on a 256 wide one (half as tall as wide), and both cover the
-/// same 4:3-ish picture as 256x224. The renderers show them at that
-/// aspect: half-block averages the extra pixels away, kitty doubles the
-/// other axis.
-pub fn stretch(w: usize, h: usize) -> (usize, usize) {
-    if w >= 2 * h {
+/// How much to stretch `frame` (horizontally, vertically) to square
+/// pixels. Most frames already are; the SNES's hi-res modes are 512 wide on
+/// a 224-line screen (pixels half as wide as tall) and interlace is 448
+/// lines on a 256 wide one (half as tall as wide), and both cover the same
+/// 4:3-ish picture as 256x224. The renderers show them at that aspect:
+/// half-block averages the extra pixels away, kitty doubles the other axis.
+/// A frame marked square (linked GBAs side by side) is shown as it is.
+pub fn stretch(frame: &Frame<'_>) -> (usize, usize) {
+    let (w, h) = (frame.width(), frame.height());
+    if frame.has_square_pixels() {
+        (1, 1)
+    } else if w >= 2 * h {
         (1, 2)
     } else if h > w {
         (2, 1)

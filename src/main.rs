@@ -103,6 +103,12 @@ enum Sub {
         #[arg(short, long, value_name = "TIME", num_args = 0..=1,
               default_missing_value = "latest")]
         snapshot: Option<String>,
+        /// Join it by link cable to another GBA game in the library, for its
+        /// link modes: both run side by side, each with
+        /// its own save, and the `swap_player` key (` by default) moves the
+        /// pad between them. Snapshots don't work while linked.
+        #[arg(long, value_name = "NAME", conflicts_with = "snapshot")]
+        link: Option<String>,
         #[command(flatten)]
         args: Args,
     },
@@ -245,9 +251,13 @@ fn main() -> Result<ExitCode> {
         Some(Sub::Play {
             name,
             snapshot,
+            link,
             args,
         }) => {
             let (name, snapshot) = play_target(name, snapshot)?;
+            if let Some(other) = link {
+                return play_linked(&name, &other, &args).map(|()| ExitCode::SUCCESS);
+            }
             let game = library::Library::open()?.lookup(&name, args.console)?;
             let restore = snapshot.map(|w| game.find_snapshot(&w)).transpose()?;
             let save = args.save.clone().unwrap_or_else(|| game.save());
@@ -405,6 +415,40 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
         Some(m) => missing_bios(m.0, &installed()),
         None => e,
     })
+}
+
+/// Play library games `a` and `b` joined by a link cable, each with its own
+/// save. No snapshots (mGBA's states leave the cable out), so none are kept.
+fn play_linked(a: &str, b: &str, args: &Args) -> Result<()> {
+    ensure!(
+        args.save.is_none(),
+        "--save can't be used with --link: each game keeps its own save"
+    );
+    let lib = library::Library::open()?;
+    let games = [lib.lookup(a, args.console)?, lib.lookup(b, args.console)?];
+    ensure!(
+        games[0].dir != games[1].dir,
+        "can't link {} to itself: both would write the same save",
+        games[0].name
+    );
+    let mut loaded = Vec::new();
+    for g in &games {
+        let mut rom = rom::load(&g.rom, args.console)?;
+        rom.name = g.name.clone();
+        let battery = saves::Battery::open(saves::FileStore::new(g.save()))?;
+        loaded.push((rom, battery));
+    }
+    let snap = SnapshotCtx {
+        console: rom::Console::Gba,
+        rom_crc32: 0,
+        rom_size: 0,
+        lib: None,
+    };
+    let opts = core_api::Options {
+        bios: args.bios.clone(),
+        ..Default::default()
+    };
+    core_api::open_link(loaded, &opts, Start(args, snap))
 }
 
 /// The system directory for a PS1 game: the best installed BIOS of each
@@ -1362,6 +1406,18 @@ fn play_loop<C: Core>(
                                 };
                                 if notice.is_none() && !show_stats {
                                     need_clear = true; // room for its line
+                                }
+                                notice = Some((msg, Instant::now() + NOTICE_FOR));
+                            }
+                            Command::SwapPlayer => {
+                                let msg = match core.swap_player() {
+                                    Ok(p) => format!("playing {p}"),
+                                    Err(e) => format!("{e:#}"),
+                                };
+                                // What's held stays with the game it was for.
+                                input.release_all();
+                                if notice.is_none() && !show_stats {
+                                    need_clear = true;
                                 }
                                 notice = Some((msg, Instant::now() + NOTICE_FOR));
                             }

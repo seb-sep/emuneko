@@ -95,6 +95,20 @@ layout! {
     "GBACartridgeHardware.rtc" => std::mem::offset_of!(GBACartridgeHardware, rtc),
     "GBARTC.time" => std::mem::offset_of!(GBARTC, time),
     "GBARTC.control" => std::mem::offset_of!(GBARTC, control),
+    "mCore.runLoop" => std::mem::offset_of!(mCore, runLoop),
+    "mCore.frameCounter" => std::mem::offset_of!(mCore, frameCounter),
+    "GBA.sio" => std::mem::offset_of!(GBA, sio),
+    "GBA.timing" => std::mem::offset_of!(GBA, timing),
+    "GBASIO.mode" => std::mem::offset_of!(GBASIO, mode),
+    "sizeof(mLockstep)" => std::mem::size_of::<mLockstep>(),
+    "mLockstep.signal" => std::mem::offset_of!(mLockstep, signal),
+    "mLockstep.context" => std::mem::offset_of!(mLockstep, context),
+    "sizeof(GBASIOLockstep)" => std::mem::size_of::<GBASIOLockstep>(),
+    "GBASIOLockstep.players" => std::mem::offset_of!(GBASIOLockstep, players),
+    "sizeof(GBASIOLockstepNode)" => std::mem::size_of::<GBASIOLockstepNode>(),
+    "GBASIOLockstepNode.nextEvent" => std::mem::offset_of!(GBASIOLockstepNode, nextEvent),
+    "GBASIOLockstepNode.eventDiff" => std::mem::offset_of!(GBASIOLockstepNode, eventDiff),
+    "GBASIOLockstepNode.mode" => std::mem::offset_of!(GBASIOLockstepNode, mode),
 }
 
 /// Compare the struct layout bindgen generated with what the C compiler
@@ -146,6 +160,8 @@ callbacks!(
     loadSave,
     loadBIOS,
     busRead32,
+    runLoop,
+    frameCounter,
 );
 
 /// Check that a core from `GBACoreCreate` fills in every callback emuneko

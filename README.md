@@ -505,6 +505,26 @@ that leaves nothing changed. Snapshots from an older version of an emulator
 usually load; from a newer one, they may not. `emuneko sync` syncs them
 with the rest of the game's folder.
 
+### Link cable
+
+Two GBA games in the library can be joined by a link cable, for whatever a
+game does over one (two-player modes, exchanging data between games):
+
+```sh
+emuneko play "game one" --link "game two"
+```
+
+Both run in this one emuneko, side by side, each with its own save; the first
+is player 1 (the one that leads the cable). The keyboard and controller drive
+one game at a time, the other one dimmed, and the `swap_player` key (`` ` ``
+by default) moves them (and the sound) to the other game. The status line
+shows who's who and whether the cable is in use. It's mGBA's lockstep, the same
+link its own multiplayer windows use, with both cores run on one thread a few
+hundred cycles at a time (`crates/emuneko-core/src/cores/gba/link.rs`).
+Snapshots don't work while linked (mGBA's states leave the cable out), and a
+game can't be linked to itself, as both would write the same save.
+`tests/roms/link` is a test ROM that swaps words between two linked GBAs.
+
 ### Detached play
 
 `emuneko ROM` plays a file **detached**: nothing is added to the library,

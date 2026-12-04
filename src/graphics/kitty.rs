@@ -514,7 +514,7 @@ impl Renderer for KittyGfx {
 
     fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_> {
         self.out.clear();
-        let (sx, sy) = super::stretch(frame.width(), frame.height());
+        let (sx, sy) = super::stretch(frame);
         self.fit(frame.width() * sx, frame.height() * sy);
         self.pack_rgb(frame, (sx, sy));
         if !full && self.prev.as_deref() == Some(&self.cur[..]) {

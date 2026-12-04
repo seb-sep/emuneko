@@ -65,6 +65,40 @@ pub fn open<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Re
     }
 }
 
+/// Load GBA games (name, ROM and save; player 1 first), join them by a
+/// link cable ([`GbaLink`](super::gba::GbaLink)) and run `f` with them as
+/// one core.
+#[cfg(feature = "gba")]
+pub fn open_link<F: WithCore>(
+    games: Vec<(Rom, Battery)>,
+    opts: &Options,
+    f: F,
+) -> Result<F::Output> {
+    let mut players = Vec::new();
+    for (rom, battery) in games {
+        if rom.console != Console::Gba {
+            bail!(
+                "only GBA games can be linked, and {} is a {} game",
+                rom.name,
+                rom.console.label()
+            );
+        }
+        opts.check(&rom)?;
+        let name = rom.name;
+        let core = super::gba::GbaCore::load(rom.data, battery, opts.bios.as_deref())
+            .map_err(|e| e.context(format!("loading GBA ROM {name}")))?;
+        players.push((name, core));
+    }
+    f.with(super::gba::GbaLink::new(players)?)
+}
+
+#[cfg(not(feature = "gba"))]
+pub fn open_link<F: WithCore>(_: Vec<(Rom, Battery)>, _: &Options, _: F) -> Result<F::Output> {
+    bail!(
+        "linking needs GBA support, and this emuneko was built without it (the `gba` cargo feature)"
+    )
+}
+
 #[cfg(feature = "nes")]
 fn nes<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<F::Output> {
     let core = super::nes::TetanesCore::load(&rom.name, &rom.data, opts.ntsc, battery)?;

@@ -10,12 +10,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::GbaCore;
 use super::vfile::LIVE;
+use super::{GbaCore, GbaLink};
 use crate::cores::{Core, status_line};
 use crate::pad::PadState;
 use crate::saves::file::FAIL_BEFORE_RENAME;
-use crate::saves::{Battery, FileStore};
+use crate::saves::{Battery, Detached, FileStore};
 
 const REPORT: u32 = 0x0200_0000;
 const MAGIC: u32 = 0x5455_4D45;
@@ -573,4 +573,93 @@ fn rtc_trailer_is_written_and_read_back() {
     assert_eq!(disk[0x8000..0x8008], time, "trailer rewritten");
     drop(core);
     let _ = fs::remove_dir_all(&d);
+}
+
+// ---- the link cable (tests/roms/link) ----
+
+/// `KIND_LINK` in `common.h`.
+const KIND_LINK: u32 = 6;
+/// `ROUNDS` in `link.c`.
+const LINK_ROUNDS: u32 = 8;
+
+fn link_rom(name: &str) -> GbaCore {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/roms/link")
+        .join(name)
+        .with_extension("gba");
+    let rom = fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    GbaCore::load(rom, Battery::open(Detached).unwrap(), None).unwrap()
+}
+
+#[test]
+fn link_cable_carries_every_transfer() {
+    linked_transfers("link");
+}
+
+fn linked_transfers(rom: &str) {
+    let mut link = GbaLink::new(vec![
+        ("P1".into(), link_rom(rom)),
+        ("P2".into(), link_rom(rom)),
+    ])
+    .unwrap();
+    let done = |l: &GbaLink| {
+        (0..2).all(|i| {
+            let r = report(l.player(i));
+            r.magic == MAGIC && r.state != 0
+        })
+    };
+    let mut n = 0;
+    while !done(&link) {
+        assert!(
+            n < MAX_FRAMES,
+            "link didn't finish: {:x?}",
+            (0..2).map(|i| report(link.player(i))).collect::<Vec<_>>()
+        );
+        link.step(PadState::default()).unwrap();
+        n += 1;
+    }
+    for i in 0..2 {
+        let r = report(link.player(i));
+        assert_eq!(r.state, STATE_PASS, "GBA {}: {r:x?}", i + 1);
+        assert_eq!(
+            (r.kind, r.id, r.boots_after),
+            (KIND_LINK, i as u32, LINK_ROUNDS),
+            "GBA {}: {r:x?}",
+            i + 1
+        );
+    }
+    assert_eq!(link.stalls(), 0);
+    // A frame is the two screens side by side.
+    assert_eq!(link.frame().width(), 2 * 240 + 8);
+}
+
+/// Back-to-back transfers, as games do them: the link never stalls.
+#[test]
+fn link_cable_keeps_up_with_bursts() {
+    burst("link_burst");
+}
+
+/// The same with player 2 in multiplayer mode two seconds before player 1,
+/// which waits in 32-bit normal mode meanwhile.
+#[test]
+fn link_cable_keeps_up_when_player_2_joins_first() {
+    burst("link_late");
+}
+
+fn burst(name: &str) {
+    let rom = || link_rom(name);
+    let mut link = GbaLink::new(vec![("P1".into(), rom()), ("P2".into(), rom())]).unwrap();
+    let mut n = 0;
+    loop {
+        let r = report(link.player(0));
+        if r.magic == MAGIC && r.state != 0 {
+            assert_eq!(r.state, STATE_PASS, "{r:x?}");
+            assert_eq!(r.boots_after, 300);
+            break;
+        }
+        assert!(n < MAX_FRAMES, "burst didn't finish: {r:x?}");
+        link.step(PadState::default()).unwrap();
+        n += 1;
+    }
+    assert_eq!(link.stalls(), 0, "after {n} frames");
 }

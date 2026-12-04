@@ -40,6 +40,9 @@ next_disc = ["f6"]
 # Run the game at 4x speed while the key is held (audio plays
 # every 4th frame).
 fast_forward = []
+# Linked games (`emuneko play GAME --link OTHER`): move the pad
+# and the sound to the other game.
+swap_player = ["`"]
 
 # Video output. The matching command-line flags override these.
 [graphics]

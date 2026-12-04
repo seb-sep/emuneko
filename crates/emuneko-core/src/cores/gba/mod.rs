@@ -22,6 +22,8 @@ use crate::pad::PadButton;
 
 #[cfg(feature = "gba")]
 pub use gba_core::GbaCore;
+#[cfg(feature = "gba")]
+pub use link::GbaLink;
 
 /// The C library constants mGBA's VFile calls use: the host libc's, or on
 /// wasm wasi-libc's (the libc crate has none for wasm32-unknown-unknown).
@@ -106,6 +108,8 @@ impl PadButton for GbaButton {
 
 #[cfg(feature = "gba")]
 mod gba_core;
+#[cfg(feature = "gba")]
+mod link;
 #[cfg(feature = "gba")]
 mod save_type;
 #[cfg(all(test, feature = "gba"))]

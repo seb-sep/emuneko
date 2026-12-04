@@ -107,8 +107,10 @@ fn main() {
     let bindings = bindgen::Builder::default()
         .header(manifest.join("wrapper.h").to_string_lossy())
         .clang_args(&clang_args)
-        .allowlist_function("(mCore|GBA|VFile|mLog|blip_).*")
-        .allowlist_type("(mCore|GBA|VFile|mLog|mColor|blip_|SavedataType|SavestateFlags).*")
+        .allowlist_function("(mCore|GBA|VFile|mLog|mLockstep|mTiming|blip_).*")
+        .allowlist_type(
+            "(mCore|GBA|VFile|mLog|mLockstep|mTiming|mColor|blip_|SavedataType|SavestateFlags).*",
+        )
         .allowlist_var("(SAVEDATA_|SAVESTATE_|SIZE_CART_|VIDEO_|GBA_|HW_).*")
         .layout_tests(false)
         .derive_default(true)
