@@ -45,7 +45,6 @@ pub struct GbaLink {
     /// The player the pad drives (and whose sound plays).
     active: usize,
     screen: Box<[u8]>,
-    audio: Vec<f32>,
     /// Times every GBA was parked at once and player 1 had to be woken.
     stalls: u32,
 }
@@ -114,7 +113,6 @@ impl GbaLink {
             link,
             active: 0,
             screen: vec![0; screen_width(n) * HEIGHT * BYTES_PER_PIXEL].into_boxed_slice(),
-            audio: Vec::new(),
             stalls: 0,
         };
         // SAFETY: `link` is ours and outlives every core's use of it: `drop`
@@ -311,22 +309,20 @@ impl Core for GbaLink {
                 PadState::default()
             });
         }
-        let rates: Vec<u32> = self.players.iter().map(|p| p.core.audio_rate()).collect();
+        let rates: [u32; PLAYERS] = std::array::from_fn(|i| self.players[i].core.audio_rate());
         self.run_frame();
         // Every core's sound is drained (so none fills up); the active
         // one's plays.
         let mut format = None;
         for (i, p) in self.players.iter_mut().enumerate() {
             let f = p.core.take_audio(rates[i]);
-            if i == active && f.is_some() {
-                self.audio.clear();
-                self.audio.extend_from_slice(p.core.audio());
+            if i == active {
                 format = f;
             }
         }
         self.compose();
         let audio = match format {
-            Some(f) => Some(Samples::new(&self.audio, f)?),
+            Some(f) => Some(Samples::new(self.players[active].core.audio(), f)?),
             None => None,
         };
         Ok(FrameOutput {
