@@ -300,13 +300,25 @@ fn launch(args: &Args) -> Result<ExitCode> {
         _ => root,
     };
     loop {
-        let pick = {
-            // Its own session (no graphics probe), gone before the game's.
+        let action = {
+            // Its own session (no graphics probe), gone before the game's or sync's.
             let mut session = Session::enter(RendererMode::Halfblock, TransmitMode::Auto)?;
             launcher::pick(&mut session, &mut tree, &root)?
         };
-        let Some(pick) = pick else {
-            return Ok(ExitCode::SUCCESS);
+        let pick = match action {
+            launcher::Action::Quit => return Ok(ExitCode::SUCCESS),
+            launcher::Action::Sync => {
+                let (message, status) = match sync::run_summary(args.config.as_deref()) {
+                    Ok((code, summary)) if code == ExitCode::SUCCESS => (None, Some(summary)),
+                    Ok((_, summary)) => (Some(summary), None),
+                    Err(e) => (Some(format!("sync: {e:#}")), None),
+                };
+                tree = launcher::Tree::read(&lib, args.console, Some(&tree))?;
+                tree.message = message;
+                tree.status = status;
+                continue;
+            }
+            launcher::Action::Play(pick) => pick,
         };
         let name = pick.game.name.clone();
         let save = args.save.clone().unwrap_or_else(|| pick.game.save());

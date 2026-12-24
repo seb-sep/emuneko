@@ -105,6 +105,20 @@ fn settings(cfg: &Config, path: Option<&Path>) -> Result<Settings> {
 }
 
 pub fn run(cmd: SyncCmd) -> Result<ExitCode> {
+    Ok(run_inner(cmd)?.0)
+}
+
+/// Run a normal sync (no dry-run, no `--prefer`) and return both its exit code
+/// and the one-line summary for the launcher footer.
+pub fn run_summary(config: Option<&Path>) -> Result<(ExitCode, String)> {
+    run_inner(SyncCmd {
+        dry_run: false,
+        prefer: None,
+        config: config.map(Path::to_path_buf),
+    })
+}
+
+fn run_inner(cmd: SyncCmd) -> Result<(ExitCode, String)> {
     let (cfg, cfg_path) = Config::load(cmd.config.as_deref())?;
     cfg.check(consoles())?;
     let s = settings(&cfg, cfg_path.as_deref())?;
@@ -123,7 +137,7 @@ fn sync_with(
     remote: &mut dyn Remote,
     state: &Path,
     cmd: &SyncCmd,
-) -> Result<ExitCode> {
+) -> Result<(ExitCode, String)> {
     let location = remote.location();
     let text = match fs::read_to_string(state) {
         Ok(t) => Some(t),
@@ -174,9 +188,10 @@ fn sync_with(
         for step in &plan.steps {
             print_step(step, files, None);
         }
-        summary(&plan, cmd.dry_run);
+        let line = summary_line(&plan, cmd.dry_run);
+        println!("{line}");
         if conflicts.is_empty() {
-            return Ok(ExitCode::SUCCESS);
+            return Ok((ExitCode::SUCCESS, line));
         }
         let n = conflicts.len();
         eprintln!(
@@ -185,7 +200,13 @@ fn sync_with(
              keep the bucket's.",
             if n == 1 { "" } else { "s" }
         );
-        return Ok(ExitCode::FAILURE);
+        return Ok((
+            ExitCode::FAILURE,
+            format!(
+                "sync: {n} conflict{} — run `emuneko sync --prefer local|remote`",
+                if n == 1 { "" } else { "s" }
+            ),
+        ));
     }
 
     let failed = sync::apply(&plan, files, remote, &mut base, |step, outcome| {
@@ -194,12 +215,16 @@ fn sync_with(
     // Even after failures: what did go through is recorded.
     write_atomic(state, base.to_json(&location).as_bytes())
         .with_context(|| format!("writing {}", state.display()))?;
-    summary(&plan, false);
+    let line = summary_line(&plan, false);
+    println!("{line}");
     if failed > 0 {
         eprintln!("{failed} failed; the rest went through. Sync again to retry.");
-        return Ok(ExitCode::FAILURE);
+        return Ok((
+            ExitCode::FAILURE,
+            format!("sync: {failed} failed; press s to retry"),
+        ));
     }
-    Ok(ExitCode::SUCCESS)
+    Ok((ExitCode::SUCCESS, line))
 }
 
 /// [`sync::check::check`], printed; an error if sync mustn't go on.
@@ -283,7 +308,7 @@ fn print_step(step: &Step, files: &dir::Dir, outcome: Option<&Outcome>) {
     }
 }
 
-fn summary(plan: &Plan, dry_run: bool) {
+fn summary_line(plan: &Plan, dry_run: bool) -> String {
     let count = |f: fn(&Action) -> bool| plan.steps.iter().filter(|s| f(&s.action)).count();
     let up = count(|a| matches!(a, Action::Upload(_)));
     let down = count(|a| matches!(a, Action::Download { .. }));
@@ -292,11 +317,10 @@ fn summary(plan: &Plan, dry_run: bool) {
     let same = count(|a| matches!(a, Action::Record(_)));
     let total = plan.in_sync + up + down + same;
     if up + down + del + gc == 0 && plan.conflicts().count() == 0 {
-        println!(
+        return format!(
             "Everything is in sync ({total} file{}).",
             if total == 1 { "" } else { "s" }
         );
-        return;
     }
     let mut parts = Vec::new();
     let lead = if dry_run { "Would " } else { "" };
@@ -319,7 +343,7 @@ fn summary(plan: &Plan, dry_run: bool) {
             parts.push(format!("gc'd {gc}"));
         }
     }
-    println!("{}; {} already in sync.", parts.join(", "), plan.in_sync + same);
+    format!("{}; {} already in sync.", parts.join(", "), plan.in_sync + same)
 }
 
 #[cfg(test)]
@@ -353,19 +377,19 @@ mod tests {
 
         // A dry run copies nothing.
         assert_eq!(
-            sync_with(&a, remote, &sa, &cmd(None, true)).unwrap(),
+            sync_with(&a, remote, &sa, &cmd(None, true)).unwrap().0,
             ExitCode::SUCCESS
         );
         assert!(!sa.exists());
         assert!(sync::listing(remote).unwrap().is_empty());
 
         assert_eq!(
-            sync_with(&a, remote, &sa, &cmd(None, false)).unwrap(),
+            sync_with(&a, remote, &sa, &cmd(None, false)).unwrap().0,
             ExitCode::SUCCESS
         );
         assert_eq!(sync::listing(remote).unwrap().len(), 2, "not the .tmp");
         assert_eq!(
-            sync_with(&b, remote, &sb, &cmd(None, false)).unwrap(),
+            sync_with(&b, remote, &sb, &cmd(None, false)).unwrap().0,
             ExitCode::SUCCESS
         );
         assert_eq!(
@@ -387,7 +411,7 @@ mod tests {
         b.write("gba/Zelda (USA)/zelda.sav", b"b").unwrap();
         sync_with(&b, remote, &sb, &cmd(None, false)).unwrap();
         assert_eq!(
-            sync_with(&a, remote, &sa, &cmd(None, false)).unwrap(),
+            sync_with(&a, remote, &sa, &cmd(None, false)).unwrap().0,
             ExitCode::FAILURE
         );
         assert_eq!(
@@ -468,7 +492,7 @@ mod tests {
         good.ignores_conditions = true;
         lib.write("nes/Demo/demo.sav", b"2").unwrap();
         assert_eq!(
-            sync_with(&lib, &mut good, &state, &cmd(None, false)).unwrap(),
+            sync_with(&lib, &mut good, &state, &cmd(None, false)).unwrap().0,
             ExitCode::SUCCESS
         );
         // But a sync.json for another remote means a new bucket: checked.
@@ -485,7 +509,7 @@ mod tests {
         let mut r = MemoryRemote::default();
         r.set("nes/Demo/demo.sav", "other");
         assert_eq!(
-            sync_with(&lib, &mut r, &state2, &cmd(None, false)).unwrap(),
+            sync_with(&lib, &mut r, &state2, &cmd(None, false)).unwrap().0,
             ExitCode::FAILURE
         );
         assert!(state2.exists());

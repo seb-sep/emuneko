@@ -76,6 +76,8 @@ pub enum Key {
     Close,
     /// d: delete the game or snapshot at the cursor (with confirmation).
     Delete,
+    /// s: sync the library with the configured bucket.
+    Sync,
     Quit,
 }
 
@@ -107,6 +109,7 @@ impl Key {
             PhysKey::Right | PhysKey::Char('l') => Key::Open,
             PhysKey::Left | PhysKey::Char('h') => Key::Close,
             PhysKey::Char('d') => Key::Delete,
+            PhysKey::Char('s') => Key::Sync,
             PhysKey::Escape | PhysKey::Char('q') => Key::Quit,
             _ => return None,
         })
@@ -123,6 +126,15 @@ impl Key {
 pub enum Outcome {
     Stay,
     Play(Box<Pick>),
+    Sync,
+    Quit,
+}
+
+/// What the user chose to do when leaving the launcher screen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Play(Box<Pick>),
+    Sync,
     Quit,
 }
 
@@ -155,6 +167,8 @@ pub struct Tree {
     confirm: Option<DeleteTarget>,
     /// A line for the bottom of the screen (why the last game didn't start).
     pub message: Option<String>,
+    /// A non-error status line for the bottom of the screen (e.g. after sync).
+    pub status: Option<String>,
 }
 
 impl Tree {
@@ -203,6 +217,7 @@ impl Tree {
             page: prev.map_or(20, |p| p.page),
             confirm: None,
             message: None,
+            status: None,
         };
         if let Some(want) = prev.and_then(|p| p.ident(p.cursor)) {
             t.cursor = t.find(&want).unwrap_or(prev.map_or(0, |p| p.cursor));
@@ -389,6 +404,7 @@ impl Tree {
 
     pub fn press(&mut self, key: Key) -> Outcome {
         self.message = None;
+        self.status = None;
         self.confirm = None;
         let page = self.page.max(1) as isize;
         match key {
@@ -398,6 +414,7 @@ impl Tree {
             Key::PageDown => self.step(page),
             Key::Top => self.cursor = 0,
             Key::Bottom => self.cursor = self.rows().len().saturating_sub(1),
+            Key::Sync => return Outcome::Sync,
             Key::Quit => return Outcome::Quit,
             Key::Open => {
                 self.set_open(true);
@@ -521,6 +538,8 @@ impl Tree {
             );
         } else if let Some(m) = &self.message {
             line(foot, &format!(" {}", m.replace('\n', " ")), ERROR);
+        } else if let Some(s) = &self.status {
+            line(foot, &format!(" {}", s.replace('\n', " ")), STATUS);
         } else {
             line(foot, &self.hint(&list), DIM);
         }
@@ -593,7 +612,7 @@ impl Tree {
             Some(Row::Snapshot(..)) => "enter play from this snapshot · d delete",
             None => "",
         };
-        format!(" {what} · j/k ↑/↓ move · h/l ←/→ close/open · q quit")
+        format!(" {what} · j/k ↑/↓ move · h/l ←/→ close/open · s sync · q quit")
     }
 }
 
@@ -602,15 +621,16 @@ const DIM: &str = "\x1b[2m";
 const CURSOR: &str = "\x1b[7m";
 const ERROR: &str = "\x1b[31m";
 const BOLD_RED: &str = "\x1b[1;31m";
+const STATUS: &str = "\x1b[32m";
 
 /// Held this long, a movement key starts repeating, this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(40);
 
-/// Run the launcher on `session` until the user picks something to play
-/// (`Some`) or quits (`None`). The kitty decoder drops the terminal's own
-/// key repeats, so held movement keys repeat here.
-pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result<Option<Pick>> {
+/// Run the launcher on `session` until the user picks something to play,
+/// asks to sync, or quits. The kitty decoder drops the terminal's own key
+/// repeats, so held movement keys repeat here.
+pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result<Action> {
     let mut stdout = std::io::stdout().lock();
     let mut bytes = Vec::new();
     let mut events = Vec::new();
@@ -638,7 +658,7 @@ pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result
         session.term.tty.wait(wait)?;
         bytes.clear();
         if !session.term.tty.read_available(&mut bytes)? {
-            return Ok(None); // the terminal went away
+            return Ok(Action::Quit); // the terminal went away
         }
         events.clear();
         session.keyboard.decode(&bytes, Instant::now(), &mut events);
@@ -660,7 +680,7 @@ pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result
                 held = None;
                 dirty = true;
                 if matches!(tree.confirm_key(k), Outcome::Quit) {
-                    return Ok(None);
+                    return Ok(Action::Quit);
                 }
                 continue;
             }
@@ -671,8 +691,9 @@ pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result
             dirty = true;
             match tree.press(key) {
                 Outcome::Stay => {}
-                Outcome::Play(p) => return Ok(Some(*p)),
-                Outcome::Quit => return Ok(None),
+                Outcome::Play(p) => return Ok(Action::Play(p)),
+                Outcome::Sync => return Ok(Action::Sync),
+                Outcome::Quit => return Ok(Action::Quit),
             }
         }
         if let Some((p, key, at)) = held
