@@ -51,6 +51,22 @@ Other helpful commands: `emuneko list` (`ls`), `emuneko config guide` /
 [docs/usage.md](docs/usage.md) for launcher keys, controls, snapshots,
 configuration, and PlayStation setup.
 
+## Changing controls
+
+Key bindings live in `~/.emuneko/config.toml`, per console:
+
+```toml
+[snes.bind]
+y = "j"
+b = "k"
+x = "u"
+a = "i"
+```
+
+`emuneko config guide` has the steps, every button and key name, and the
+defaults. It's written so a coding agent can do this for you: ask it to run that
+command and set up the controls you want.
+
 ## Game support
 
 | Console | Feature | Extensions | Core | Notes |

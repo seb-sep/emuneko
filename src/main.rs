@@ -52,13 +52,14 @@ const DUMP_RATE: u32 = 48_000;
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "emuneko: NES, Game Boy Advance and SNES emulator for the terminal (half-block or kitty graphics, with audio)",
+    about = "emuneko: NES, Game Boy Advance, SNES, PlayStation, Nintendo DS and Genesis emulator for the terminal (half-block or kitty graphics, with audio)",
     after_help = "`emuneko` on its own opens the launcher: the library's games by console, \
                   and their snapshots, to pick with the arrow keys (or j/k) and Enter.\n\n\
                   `emuneko ROM` plays a file detached: nothing is added to the library and \
                   no save is read or written. `emuneko load ROM` adds \
                   it to ~/.emuneko/roms, then `emuneko play NAME` plays it with its save.\n\n\
-                  Run `emuneko config guide` for every config setting. To run a ROM file \
+                  To change the controls or any other setting, edit ~/.emuneko/config.toml: \
+                  `emuneko config guide` has the steps and every setting. To run a ROM file \
                   literally named like a subcommand (`config`, `load`, `play`, `list`, `ls`, `sync`, `update`), \
                   use `emuneko ./NAME`.",
     args_conflicts_with_subcommands = true,

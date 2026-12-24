@@ -23,6 +23,36 @@ use emuneko_core::named::doc_lines;
 /// Column where `config show`'s source comments start.
 const MARK_COLUMN: usize = 40;
 
+/// How to rebind keys by editing the file, for the guide.
+const CHANGING_CONTROLS: &str = "\
+Pad buttons go in [<console>.bind], one section per console (there is no
+shared pad section); pause, quit, snapshot and so on go in [commands] and
+apply to every console. Only keyboard keys can be bound.
+
+  1. Run `emuneko config show` for the current bindings.
+  2. Edit ~/.emuneko/config.toml, creating it if it's missing. It only needs
+     the entries that change. If a section is already there, edit it: a
+     repeated [section] is an error. Leave the other entries alone.
+  3. Run `emuneko config validate`. It exits 1 and lists the problems if
+     anything is wrong.
+  4. Run `emuneko config show` again and look for \"minus keys the file binds
+     elsewhere\". Taking a default key from something else is not an error, so
+     `a = \"p\"` leaves pause with no key until you give it another.
+
+Changes apply the next time a game starts.
+
+For example, SNES face buttons on j/k/u/i, and fast-forward on F:
+
+  [commands]
+  fast_forward = \"f\"
+
+  [snes.bind]
+  y = \"j\"
+  b = \"k\"
+  x = \"u\"
+  a = \"i\"
+";
+
 /// The default config file, with comments: what `config init` writes and
 /// what `config.example.toml` is.
 pub fn default_file(consoles: &[Console]) -> String {
@@ -226,10 +256,15 @@ flags override the file, which overrides the defaults.
   emuneko config init       write the default config, with comments
   emuneko config validate   check the file (every console's section, not just one)
   emuneko config show       print the file merged over the defaults, as TOML
+  emuneko config edit       open the file in $VISUAL / $EDITOR / vi (interactive)
   emuneko config guide      this text
 
 ",
     );
+
+    heading(&mut out, "Changing controls");
+    out.push_str(CHANGING_CONTROLS);
+    out.push('\n');
 
     heading(&mut out, "Key names");
     out.push_str(KEY_NAME_HELP);
