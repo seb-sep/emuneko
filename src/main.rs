@@ -1329,6 +1329,7 @@ fn play_loop<C: Core>(
     let mut need_overlay = false;
     let mut last_size = (0, 0);
     let mut paused = false;
+    let mut confirm_quit = false;
     // Fast-forward key held: FAST_FORWARD frames per paced frame.
     let mut fast = false;
     let mut show_stats = true;
@@ -1381,6 +1382,30 @@ fn play_loop<C: Core>(
                         core.set_pointer(mouse_to_pointer(*m, hb.viewport(), cpx));
                     }
                 }
+                TermEvent::Key(k) if confirm_quit => {
+                    if k.edge != Edge::Down
+                        || matches!(
+                            k.key,
+                            input::keys::PhysKey::LeftShift
+                                | input::keys::PhysKey::RightShift
+                                | input::keys::PhysKey::LeftCtrl
+                                | input::keys::PhysKey::RightCtrl
+                                | input::keys::PhysKey::LeftAlt
+                                | input::keys::PhysKey::RightAlt
+                                | input::keys::PhysKey::LeftSuper
+                                | input::keys::PhysKey::RightSuper
+                                | input::keys::PhysKey::CapsLock
+                        )
+                    {
+                        continue;
+                    }
+                    if input.command(k) == Some(Command::Quit) {
+                        break 'main;
+                    }
+                    confirm_quit = false;
+                    pacer.set_paused(paused);
+                    need_clear = true;
+                }
                 TermEvent::Key(k) => match input.command(k) {
                     Some(Command::FastForward) => fast = k.edge == Edge::Down,
                     Some(cmd) => {
@@ -1388,7 +1413,13 @@ fn play_loop<C: Core>(
                             continue;
                         }
                         match cmd {
-                            Command::Quit => break 'main,
+                            Command::Quit => {
+                                confirm_quit = true;
+                                fast = false;
+                                input.release_all();
+                                pacer.set_paused(true);
+                                need_overlay = true;
+                            }
                             Command::Pause => {
                                 paused = !paused;
                                 pacer.set_paused(paused);
@@ -1471,18 +1502,19 @@ fn play_loop<C: Core>(
             write!(stdout, "{}{}", term::SGR_RESET, term::CLEAR_SCREEN)?;
             hb.invalidate();
             need_clear = false;
-            if paused {
+            if paused || confirm_quit {
                 need_overlay = true;
             }
         }
 
         // ---- emulate ----
         // Sampled even while paused, so taps made during a pause don't fire later.
+        let frozen = paused || confirm_quit;
         let sampled = input.sample();
         if let Some(t) = &mut trace {
-            t.frame(&sampled, paused);
+            t.frame(&sampled, frozen);
         }
-        if !paused {
+        if !frozen {
             pad = sampled;
             // Only the last frame's audio is queued, so the pacer still
             // waits one frame's worth and the extra frames come for free.
@@ -1510,12 +1542,13 @@ fn play_loop<C: Core>(
             let last = r.stats;
             win_bytes += last.bytes;
             win_drawn += 1;
-            if paused && (need_overlay || last.cells_changed > 0) {
+            if (paused || confirm_quit) && (need_overlay || last.cells_changed > 0) {
                 draw_pause_overlay(
                     &mut stdout,
                     &bindings,
                     tc as usize,
                     (tr as usize).saturating_sub(status_rows),
+                    confirm_quit,
                 )?;
                 need_overlay = false;
             }
@@ -1593,6 +1626,7 @@ fn draw_pause_overlay(
     bindings: &[config::Binding],
     cols: usize,
     rows: usize,
+    confirm_quit: bool,
 ) -> io::Result<()> {
     if cols < 16 || rows < 5 {
         return Ok(());
@@ -1602,6 +1636,7 @@ fn draw_pause_overlay(
     const DIM: &str = "\x1b[38;2;140;145;160m";
     const BORDER: &str = "\x1b[38;2;110;115;130m";
     const BOLD: &str = "\x1b[1m";
+    const BOLD_RED: &str = "\x1b[1;31m";
 
     let fmt_keys = |b: &config::Binding| -> String {
         if b.names.is_empty() {
@@ -1629,11 +1664,27 @@ fn draw_pause_overlay(
             .cloned()
             .unwrap_or_else(|| fallback.into())
     };
-    let footer = format!(
-        "{} resume · {} quit",
-        key_for("pause", "p"),
-        key_for("quit", "q")
-    );
+    let (footer, footer_style) = if confirm_quit {
+        let quit_keys = bindings
+            .iter()
+            .find(|b| b.path == "commands.quit")
+            .filter(|b| !b.names.is_empty())
+            .map(|b| b.names.join("/"))
+            .unwrap_or_else(|| "ctrl+c".into());
+        (
+            format!("are you sure you want to quit? [{quit_keys} to confirm]"),
+            BOLD_RED,
+        )
+    } else {
+        (
+            format!(
+                "{} resume · {} quit",
+                key_for("pause", "p"),
+                key_for("quit", "q")
+            ),
+            DIM,
+        )
+    };
 
     let col_lines = |title: &str, items: &[(&str, String)]| -> Vec<String> {
         let nw = items
@@ -1723,7 +1774,7 @@ fn draw_pause_overlay(
         box_rows.push(pad_left(&line, &style));
     }
     box_rows.push(pad_left("", FG));
-    box_rows.push(pad_center(&footer, DIM));
+    box_rows.push(pad_center(&footer, footer_style));
     box_rows.push(format!("{BG}{BORDER}╰{}╯{}", "─".repeat(box_w - 2), term::SGR_RESET));
 
     let start_col = cols.saturating_sub(box_w) / 2;
