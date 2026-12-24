@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::keys::{Edge, KeyEvent, KeyboardProtocol, Mods, PhysKey, TermEvent};
+use super::keys::{Edge, KeyEvent, KeyboardProtocol, Mods, MouseEvent, MouseKind, PhysKey, TermEvent};
 
 /// Kitty keyboard protocol flags.
 pub mod flags {
@@ -136,8 +136,16 @@ fn parse_csi(b: &[u8]) -> Parsed {
     let fin = body[end];
     let params = std::str::from_utf8(&body[..end]).unwrap_or("");
 
+    // SGR mouse: `CSI < Cb ; Cx ; Cy M` (press/drag) or `m` (release).
+    if let Some(rest) = params.strip_prefix('<') {
+        return match mouse_event(rest, fin) {
+            Some(ev) => Parsed::Event(TermEvent::Mouse(ev), total),
+            None => Parsed::Skip(total),
+        };
+    }
+
     // Private replies (`CSI ? ...`, `CSI > ...`) are never key events.
-    if params.starts_with(['?', '>', '<', '=']) {
+    if params.starts_with(['?', '>', '=']) {
         return Parsed::Skip(total);
     }
     let ev = match fin {
@@ -150,6 +158,33 @@ fn parse_csi(b: &[u8]) -> Parsed {
         Some(ev) => Parsed::Event(ev, total),
         None => Parsed::Skip(total),
     }
+}
+
+/// Parse SGR mouse parameters `Cb;Cx;Cy` with final byte `M` (press/drag) or
+/// `m` (release). Keeps only left-button events (button 0, no scroll wheel).
+fn mouse_event(params: &str, fin: u8) -> Option<MouseEvent> {
+    if fin != b'M' && fin != b'm' {
+        return None;
+    }
+    let mut parts = params.split(';');
+    let cb: u32 = parts.next()?.parse().ok()?;
+    let x: u16 = parts.next()?.parse().ok()?;
+    let y: u16 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    // Bit 6 (64) is scroll wheel; bits 0..2 are button (0 = left, 3 = none).
+    if cb & 64 != 0 || (cb & 0b11) != 0 {
+        return None;
+    }
+    let kind = if fin == b'm' {
+        MouseKind::Up
+    } else if cb & 32 != 0 {
+        MouseKind::Drag
+    } else {
+        MouseKind::Down
+    };
+    Some(MouseEvent { x, y, kind })
 }
 
 /// `CSI code[:shifted[:base]] [; mods[:event] [; text]] (u|~|letter)`.
@@ -398,6 +433,30 @@ mod tests {
         assert_eq!(
             decode(b"\x03"),
             vec![key(PhysKey::Char('c'), Edge::Down, Mods::CTRL)]
+        );
+    }
+
+    #[test]
+    fn decodes_sgr_mouse_left_button() {
+        assert_eq!(
+            decode(b"\x1b[<0;12;34M\x1b[<32;15;36M\x1b[<0;15;36m\x1b[<2;5;5M\x1b[<64;5;5M"),
+            vec![
+                TermEvent::Mouse(MouseEvent {
+                    x: 12,
+                    y: 34,
+                    kind: MouseKind::Down,
+                }),
+                TermEvent::Mouse(MouseEvent {
+                    x: 15,
+                    y: 36,
+                    kind: MouseKind::Drag,
+                }),
+                TermEvent::Mouse(MouseEvent {
+                    x: 15,
+                    y: 36,
+                    kind: MouseKind::Up,
+                }),
+            ]
         );
     }
 }

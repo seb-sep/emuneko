@@ -668,6 +668,7 @@ pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result
                     held = None;
                     continue;
                 }
+                TermEvent::Mouse(_) => continue,
                 TermEvent::Key(k) => k,
             };
             if k.edge == Edge::Up {

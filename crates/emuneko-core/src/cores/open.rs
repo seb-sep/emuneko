@@ -62,6 +62,7 @@ pub fn open<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Re
         Console::Gba => gba(rom, battery, opts, f),
         Console::Snes => snes(rom, battery, opts, f),
         Console::Ps1 => ps1(rom, battery, opts, f),
+        Console::Nds => nds(rom, battery, opts, f),
     }
 }
 
@@ -101,6 +102,14 @@ fn ps1<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<
     f.with(core)
 }
 
+#[cfg(feature = "nds")]
+fn nds<F: WithCore>(rom: Rom, battery: Battery, _: &Options, f: F) -> Result<F::Output> {
+    let core = super::nds::NdsCore::load(&rom.name, &rom.data, battery)
+        .map_err(|e| e.context(format!("loading NDS ROM {}", rom.name)))?;
+    drop(rom);
+    f.with(core)
+}
+
 #[cfg(not(feature = "nes"))]
 fn nes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
     left_out(&rom, "nes")
@@ -121,13 +130,28 @@ fn ps1<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output
     left_out(&rom, "ps1")
 }
 
-#[cfg(not(all(feature = "nes", feature = "gba", feature = "snes", feature = "ps1")))]
+#[cfg(not(feature = "nds"))]
+fn nds<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
+    left_out(&rom, "nds")
+}
+
+#[cfg(not(all(
+    feature = "nes",
+    feature = "gba",
+    feature = "snes",
+    feature = "ps1",
+    feature = "nds"
+)))]
 fn left_out<T>(rom: &Rom, feature: &str) -> Result<T> {
     bail!(
         "{} is a{} {} ROM, but this emuneko was built without {} support \
          (the `{feature}` cargo feature)",
         rom.name,
-        if rom.console == Console::Nes { "n" } else { "" },
+        if matches!(rom.console, Console::Nes | Console::Nds) {
+            "n"
+        } else {
+            ""
+        },
         rom.console.label(),
         rom.console.label(),
     )
@@ -140,6 +164,7 @@ pub fn supported(console: Console) -> bool {
         Console::Gba => cfg!(feature = "gba"),
         Console::Snes => cfg!(feature = "snes"),
         Console::Ps1 => cfg!(feature = "ps1"),
+        Console::Nds => cfg!(feature = "nds"),
     }
 }
 

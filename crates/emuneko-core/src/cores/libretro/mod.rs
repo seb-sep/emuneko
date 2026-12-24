@@ -503,6 +503,7 @@ impl<K: LibretroCore> Core for LibretroFrontend<K> {
         VideoSpec {
             visible: K::visible(),
             frame_rate: self.shared().fps,
+            square_pixels: false,
         }
     }
 

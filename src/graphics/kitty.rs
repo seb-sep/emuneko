@@ -42,7 +42,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use flate2::{Compression, write::ZlibEncoder};
 
-use super::{Rendered, Renderer, Stats};
+use super::{Rendered, Renderer, Stats, Viewport};
 use crate::term::{self, Replies};
 use emuneko_core::cores::{BYTES_PER_PIXEL, Frame};
 
@@ -248,6 +248,7 @@ struct Placement {
 pub struct KittyGfx {
     transmit: Transmit,
     integer_scale: bool,
+    square_pixels: bool,
     /// Fixed pre-upscale factor; `None` = automatic.
     upscale: Option<u32>,
     /// Cell pixel size fallback when TIOCGWINSZ has no pixel info.
@@ -290,6 +291,7 @@ impl KittyGfx {
         Self {
             transmit,
             integer_scale,
+            square_pixels: false,
             upscale,
             cell_px_fallback,
             live: true,
@@ -508,13 +510,21 @@ impl Renderer for KittyGfx {
         self.term = (cols, rows);
     }
 
+    fn set_square_pixels(&mut self, square: bool) {
+        self.square_pixels = square;
+    }
+
     fn invalidate(&mut self) {
         self.prev = None;
     }
 
     fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_> {
         self.out.clear();
-        let (sx, sy) = super::stretch(frame.width(), frame.height());
+        let (sx, sy) = if self.square_pixels {
+            (1, 1)
+        } else {
+            super::stretch(frame.width(), frame.height())
+        };
         self.fit(frame.width() * sx, frame.height() * sy);
         self.pack_rgb(frame, (sx, sy));
         if !full && self.prev.as_deref() == Some(&self.cur[..]) {
@@ -566,6 +576,15 @@ impl Renderer for KittyGfx {
         (self.place.cols, self.place.rows)
     }
 
+    fn viewport(&self) -> Viewport {
+        Viewport {
+            col: self.place.col,
+            row: self.place.row,
+            cols: self.place.cols,
+            rows: self.place.rows,
+        }
+    }
+
     fn detail(&self) -> String {
         let (pw, ph) = self.pixel_size();
         let payload = match self.transmit {
@@ -602,6 +621,7 @@ mod tests {
             graphics: vec![(QID_DIRECT, "OK".into()), (QID_SHM, "EBADF:nope".into())],
             cell_px: Some((8, 16)),
             kbd_flags: Some(0),
+            mouse_pixel: false,
             da1: true,
         };
         let p = interpret(&r);

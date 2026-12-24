@@ -1,0 +1,12 @@
+[package]
+name = "melonds-sys"
+version = "1.1.0"
+edition = "2021"
+links = "melonds"
+license = "GPL-3.0-or-later"
+description = "Thin C shim over upstream melonDS's static core library (software renderer, no Qt/SDL)"
+publish = false
+
+[build-dependencies]
+cc = "1"
+cmake = "0.1"

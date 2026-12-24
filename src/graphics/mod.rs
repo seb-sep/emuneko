@@ -83,6 +83,15 @@ pub struct Rendered<'a> {
     pub stats: Stats,
 }
 
+/// Where the rendered frame sits in the terminal, in 0-based cells.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Viewport {
+    pub col: usize,
+    pub row: usize,
+    pub cols: usize,
+    pub rows: usize,
+}
+
 /// A terminal video backend. It only knows about RGBA frames and terminal
 /// cells, never about the core that produced the frame.
 pub trait Renderer {
@@ -90,6 +99,9 @@ pub trait Renderer {
     /// frame; the layout is only recomputed when the area or the frame size
     /// changes.
     fn set_area(&mut self, cols: usize, rows: usize);
+    /// Disable non-square CRT pixel stretching when the core's pixels are
+    /// always square (e.g. handheld LCDs like NDS).
+    fn set_square_pixels(&mut self, _square: bool) {}
     /// Force the next frame to be fully re-sent (e.g. after a screen clear).
     fn invalidate(&mut self);
     /// Encode `frame`, scaled to fit the area. `full` disables diffing/skipping.
@@ -98,6 +110,8 @@ pub trait Renderer {
     fn render(&mut self, frame: &Frame<'_>, full: bool) -> Rendered<'_>;
     /// Image size in cells after the last render.
     fn image_cells(&self) -> (usize, usize);
+    /// Image position and size in 0-based cells after the last render.
+    fn viewport(&self) -> Viewport;
     /// Renderer-specific part of the status line.
     fn detail(&self) -> String;
 }

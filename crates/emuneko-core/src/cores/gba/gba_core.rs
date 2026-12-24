@@ -449,6 +449,7 @@ impl Core for GbaCore {
                 h: HEIGHT,
             },
             frame_rate: FPS,
+            square_pixels: true,
         }
     }
 

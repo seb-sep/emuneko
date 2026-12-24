@@ -10,11 +10,17 @@ mod named;
 mod sync;
 mod term;
 
-#[cfg(not(any(feature = "nes", feature = "gba", feature = "snes")))]
-compile_error!("emuneko needs at least one console: enable `nes`, `gba` and/or `snes`");
+#[cfg(not(any(
+    feature = "nes",
+    feature = "gba",
+    feature = "snes",
+    feature = "ps1",
+    feature = "nds"
+)))]
+compile_error!("emuneko needs at least one console: enable `nes`, `gba`, `snes`, `ps1` and/or `nds`");
 
 use emuneko_core::cores::ps1::bios as ps1_bios;
-use emuneko_core::cores::{self as core_api, Core, Frame, VideoSpec};
+use emuneko_core::cores::{self as core_api, Core, Frame, Pointer, VideoSpec};
 use emuneko_core::{rom, saves};
 
 use std::{
@@ -29,8 +35,8 @@ use clap::{CommandFactory, Parser};
 
 use crate::audio::{Audio, Pacer, Resampler, WavDump};
 use crate::graphics::kitty::{GfxQuery, KittyGfx, Transmit};
-use crate::graphics::{HalfBlock, Renderer, RendererMode, Stats, TransmitMode};
-use crate::input::keys::{Edge, KeyboardProtocol, TermEvent};
+use crate::graphics::{HalfBlock, Renderer, RendererMode, Stats, TransmitMode, Viewport};
+use crate::input::keys::{Edge, KeyboardProtocol, MouseEvent, MouseKind, TermEvent};
 use crate::input::{Command, InputState};
 use emuneko_core::pad::{PadButton, PadState};
 
@@ -937,6 +943,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
 
     let mut hb = HalfBlock::new(args.integer_scale);
     hb.set_area(cols, rows);
+    hb.set_square_pixels(spec.square_pixels);
 
     let mut diff_total = 0usize;
     let mut full_total = 0usize;
@@ -951,6 +958,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         .then(|| KittyGfx::offline(args.integer_scale, args.kitty_upscale, (8, 16)));
     if let Some(k) = &mut kitty {
         k.set_area(cols, rows);
+        k.set_square_pixels(spec.square_pixels);
     }
     let (mut k_bytes, mut k_sent, mut k_time) = (0usize, 0u32, Duration::ZERO);
     for f in 0..frames {
@@ -981,6 +989,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         // Measure what a full redraw would have cost without disturbing diff state.
         let mut hb_full = HalfBlock::new(args.integer_scale);
         hb_full.set_area(cols, rows);
+        hb_full.set_square_pixels(spec.square_pixels);
         full_total += hb_full.render(&src, true).stats.bytes;
     }
 
@@ -989,6 +998,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
     let src = shown(core.frame(), &spec, args);
     let mut hb_out = HalfBlock::new(args.integer_scale);
     hb_out.set_area(cols, rows);
+    hb_out.set_square_pixels(spec.square_pixels);
     let picture = hb_out.render(&src, true).bytes.to_vec();
     let (iw, ih) = hb_out.image_cells();
     let mut stdout = io::stdout().lock();
@@ -1146,6 +1156,10 @@ struct Session {
     keyboard: Box<dyn KeyboardProtocol>,
     /// Set when using kitty graphics.
     gfx: Option<GfxChoice>,
+    /// Whether SGR-pixel mouse coordinates (`?1016h`) are supported.
+    mouse_pixel: bool,
+    /// Cell size in pixels from `CSI 16 t`, if answered.
+    cell_px: Option<(u16, u16)>,
 }
 
 /// Kitty graphics transmission mode + cell size from `CSI 16 t` (if asked).
@@ -1155,13 +1169,15 @@ impl Session {
     fn enter(renderer: RendererMode, transmit: TransmitMode) -> Result<Self> {
         let term = term::Terminal::open().context("putting the terminal in raw mode")?;
         // One probe for everything: graphics (unless forced off), the kitty
-        // keyboard query, and a DA1 sentinel.
+        // keyboard query, SGR-pixel mouse query, and a DA1 sentinel.
         let gfx_query = (renderer != RendererMode::Halfblock)
             .then(|| GfxQuery::new(transmit == TransmitMode::Auto));
         let replies = term.probe(
             gfx_query.as_ref().map_or("", |q| q.text.as_str()),
             Duration::from_millis(1000),
         )?;
+        let cell_px = replies.cell_px;
+        let mouse_pixel = replies.mouse_pixel;
         let gfx = gfx_query.and_then(|q| choose_graphics(q.finish(&replies), renderer, transmit));
         if replies.kbd_flags.is_none() {
             drop(term);
@@ -1184,6 +1200,8 @@ impl Session {
             term,
             keyboard,
             gfx,
+            mouse_pixel,
+            cell_px,
         })
     }
 }
@@ -1295,6 +1313,12 @@ fn play_loop<C: Core>(
         )),
         None => Box::new(HalfBlock::new(args.integer_scale)),
     };
+    hb.set_square_pixels(spec.square_pixels);
+    let cell_px = term::cell_px().or_else(|| session.cell_px.map(|(w, h)| (w as f64, h as f64)));
+    let mouse_pixel = session.mouse_pixel && cell_px.is_some();
+    if core.has_pointer() {
+        session.term.enable_mouse(mouse_pixel)?;
+    }
     let mut input = InputState::new(keymap);
     let input_label = session.keyboard.label();
     let mut stdout = io::stdout().lock();
@@ -1345,8 +1369,17 @@ fn play_loop<C: Core>(
                 TermEvent::Focus(false) => {
                     input.release_all();
                     fast = false;
+                    core.set_pointer(None);
                 }
                 TermEvent::Focus(true) => {}
+                TermEvent::Mouse(m) => {
+                    if core.has_pointer() {
+                        let cpx = mouse_pixel
+                            .then(|| term::cell_px().or(cell_px))
+                            .flatten();
+                        core.set_pointer(mouse_to_pointer(*m, hb.viewport(), cpx));
+                    }
+                }
                 TermEvent::Key(k) => match input.command(k) {
                     Some(Command::FastForward) => fast = k.edge == Edge::Down,
                     Some(cmd) => {
@@ -1388,6 +1421,19 @@ fn play_loop<C: Core>(
                                 notice = Some((msg, Instant::now() + NOTICE_FOR));
                             }
                             Command::FastForward => unreachable!(),
+                            Command::NextLayout => {
+                                let msg = match core.next_layout() {
+                                    Some(name) => {
+                                        need_clear = true;
+                                        format!("layout: {name}")
+                                    }
+                                    None => "this console has one screen".into(),
+                                };
+                                if notice.is_none() && !show_stats {
+                                    need_clear = true;
+                                }
+                                notice = Some((msg, Instant::now() + NOTICE_FOR));
+                            }
                         }
                     }
                     None => input.apply(k),
@@ -1518,6 +1564,43 @@ fn play_loop<C: Core>(
     drop(stdout);
     drop(session);
     Ok(())
+}
+
+/// Map a 1-based SGR mouse event onto normalized `[0.0, 1.0]` frame
+/// coordinates over `vp`, or `None` on release or outside the viewport.
+/// When `cell_px` is `Some((cw, ch))`, `m.x`/`m.y` are SGR-pixel coordinates;
+/// otherwise they are 1-based terminal cell coordinates.
+fn mouse_to_pointer(
+    m: MouseEvent,
+    vp: Viewport,
+    cell_px: Option<(f64, f64)>,
+) -> Option<Pointer> {
+    if m.kind == MouseKind::Up || vp.cols == 0 || vp.rows == 0 {
+        return None;
+    }
+    let (nx, ny) = match cell_px {
+        Some((cw, ch)) => {
+            let px = f64::from(m.x.saturating_sub(1));
+            let py = f64::from(m.y.saturating_sub(1));
+            let x0 = vp.col as f64 * cw;
+            let y0 = vp.row as f64 * ch;
+            let w = vp.cols as f64 * cw;
+            let h = vp.rows as f64 * ch;
+            ((px - x0) / w, (py - y0) / h)
+        }
+        None => {
+            let cx = f64::from(m.x.saturating_sub(1)) + 0.5;
+            let cy = f64::from(m.y.saturating_sub(1)) + 0.5;
+            (
+                (cx - vp.col as f64) / vp.cols as f64,
+                (cy - vp.row as f64) / vp.rows as f64,
+            )
+        }
+    };
+    ((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny)).then_some(Pointer {
+        x: nx as f32,
+        y: ny as f32,
+    })
 }
 
 /// `EMUNEKO_INPUT_LOG=PATH`: log every tty read (raw bytes and the events

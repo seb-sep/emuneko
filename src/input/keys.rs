@@ -274,10 +274,27 @@ pub struct KeyEvent {
     pub mods: Mods,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MouseKind {
+    Down,
+    Drag,
+    Up,
+}
+
+/// Left-button SGR mouse event; coordinates are 1-based cells or pixels
+/// depending on whether SGR-pixel mode (`?1016h`) was enabled.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MouseEvent {
+    pub x: u16,
+    pub y: u16,
+    pub kind: MouseKind,
+}
+
 /// What the terminal sent, decoded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TermEvent {
     Key(KeyEvent),
+    Mouse(MouseEvent),
     /// Focus in (true) / out (false).
     Focus(bool),
 }

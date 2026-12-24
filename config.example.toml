@@ -40,6 +40,8 @@ next_disc = ["f6"]
 # Run the game at 4x speed while the key is held (audio plays
 # every 4th frame).
 fast_forward = []
+# Cycle screen layout on multi-screen consoles (e.g. NDS).
+next_layout = ["f7"]
 
 # Video output. The matching command-line flags override these.
 [graphics]
@@ -167,5 +169,20 @@ l1 = ["y", "c"]
 r1 = ["o", "v"]
 l2 = ["7", "f"]
 r2 = ["9", "g"]
+select = ["backspace", "space", "shift"]
+start = ["enter", "kpenter"]
+
+# Nintendo DS buttons.
+[bind.nds]
+up = ["up", "w"]
+down = ["down", "s"]
+left = ["left", "a"]
+right = ["right", "d"]
+a = ["x", "k"]
+b = ["z", "j"]
+x = ["i"]
+y = ["u"]
+l = ["y", "c"]
+r = ["o", "v"]
 select = ["backspace", "space", "shift"]
 start = ["enter", "kpenter"]

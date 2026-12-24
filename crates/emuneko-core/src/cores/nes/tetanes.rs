@@ -132,6 +132,7 @@ impl Core for TetanesCore {
                 h: HEIGHT - 16,
             },
             frame_rate: FPS,
+            square_pixels: false,
         }
     }
 

@@ -13,6 +13,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tetanes-core = { version = "0.17", optional = true }
 mgba-sys = { path = "../mgba-sys", optional = true }
+melonds-sys = { path = "../melonds-sys", optional = true }
 snes9x-sys = { path = "../snes9x-sys", optional = true }
 beetle-psx-sys = { path = "../beetle-psx-sys", optional = true }
 libretro-sys = { path = "../libretro-sys", optional = true }
@@ -42,3 +43,6 @@ libretro = ["dep:libretro-sys"]
 # crates/beetle-psx-sys); native only, GPL-2.0-or-later. The button enum is
 # always there.
 ps1 = ["dep:beetle-psx-sys", "libretro"]
+# Nintendo DS via upstream melonDS, built from source (see crates/melonds-sys);
+# native only, GPL-3.0-or-later. The button enum is always there.
+nds = ["dep:melonds-sys"]

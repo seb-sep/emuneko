@@ -48,6 +48,8 @@ named_enum! {
         /// Run the game at 4x speed while the key is held (audio plays
         /// every 4th frame).
         FastForward = "fast_forward",
+        /// Cycle screen layout on multi-screen consoles (e.g. NDS).
+        NextLayout = "next_layout",
     }
 }
 
@@ -61,6 +63,7 @@ impl Command {
             Command::Snapshot => &["t"],
             Command::NextDisc => &["f6"],
             Command::FastForward => &[],
+            Command::NextLayout => &["f7"],
         }
     }
 }

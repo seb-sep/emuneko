@@ -5,7 +5,7 @@
 //! Output is diffed against the previous frame so only changed cells are
 //! re-emitted, and redundant SGR color sequences are skipped.
 
-use super::{Rendered, Renderer, Stats};
+use super::{Rendered, Renderer, Stats, Viewport};
 use emuneko_core::cores::{BYTES_PER_PIXEL, Frame};
 
 pub type Rgb = [u8; 3];
@@ -86,6 +86,7 @@ pub struct HalfBlock {
     last: Stats,
     /// Integer-only scaling (sharper, but may leave more unused space).
     integer_scale: bool,
+    square_pixels: bool,
 }
 
 impl HalfBlock {
@@ -104,6 +105,7 @@ impl HalfBlock {
             out: Vec::with_capacity(1 << 20),
             last: Stats::default(),
             integer_scale,
+            square_pixels: false,
         }
     }
 
@@ -120,7 +122,11 @@ impl HalfBlock {
         // pixels. Fit the source into cols x (rows * 2) pixels, preserving
         // aspect (of the square-pixel picture: hi-res frames come out half
         // as wide, their pixel pairs averaged).
-        let (sx, sy) = super::stretch(src_w, src_h);
+        let (sx, sy) = if self.square_pixels {
+            (1, 1)
+        } else {
+            super::stretch(src_w, src_h)
+        };
         let (disp_w, disp_h) = (src_w * sx, src_h * sy);
         let max_w = cols.max(1) as f64;
         let max_h = (rows.max(1) * 2) as f64;
@@ -258,6 +264,13 @@ impl Renderer for HalfBlock {
     fn set_area(&mut self, cols: usize, rows: usize) {
         self.area = (cols, rows);
     }
+
+    fn set_square_pixels(&mut self, square: bool) {
+        if self.square_pixels != square {
+            self.square_pixels = square;
+            self.fitted = None;
+        }
+    }
     fn invalidate(&mut self) {
         self.prev = vec![None; (self.out_w) * (self.out_h / 2)];
     }
@@ -271,6 +284,15 @@ impl Renderer for HalfBlock {
     }
     fn image_cells(&self) -> (usize, usize) {
         (self.out_w, self.out_h / 2)
+    }
+
+    fn viewport(&self) -> Viewport {
+        Viewport {
+            col: self.off_col,
+            row: self.off_row,
+            cols: self.out_w,
+            rows: self.out_h / 2,
+        }
     }
     fn detail(&self) -> String {
         format!(

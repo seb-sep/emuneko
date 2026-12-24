@@ -14,6 +14,7 @@ pub mod frame;
 pub mod gba;
 #[cfg(feature = "libretro")]
 pub(crate) mod libretro;
+pub mod nds;
 pub mod nes;
 mod open;
 pub mod ps1;
@@ -37,6 +38,17 @@ pub struct VideoSpec {
     pub visible: Rect,
     /// Frames per second.
     pub frame_rate: f64,
+    /// Pixels are always square (e.g. handheld LCDs like NDS's 512x192 or
+    /// 256x384 dual-screen layouts); skip CRT non-square pixel stretching.
+    pub square_pixels: bool,
+}
+
+/// Normalized pointer position in the rendered frame (`0.0..=1.0` on each
+/// axis), present while the pointer is pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer {
+    pub x: f32,
+    pub y: f32,
 }
 
 impl VideoSpec {
@@ -120,6 +132,20 @@ pub trait Core {
     /// a disc change, as on the console. An error for a game with one disc.
     fn set_disc(&mut self, _i: usize) -> Result<()> {
         anyhow::bail!("this game has one disc")
+    }
+
+    /// Whether this console has a touchscreen or pointer input.
+    fn has_pointer(&self) -> bool {
+        false
+    }
+
+    /// Update pointer/touch state (`Some` while pressed, `None` when released).
+    fn set_pointer(&mut self, _pointer: Option<Pointer>) {}
+
+    /// Cycle between screen layouts (e.g. NDS dual-screen arrangements),
+    /// returning the new layout's short label for the status notice.
+    fn next_layout(&mut self) -> Option<&'static str> {
+        None
     }
 }
 

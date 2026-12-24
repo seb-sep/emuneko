@@ -85,9 +85,8 @@ pub fn layout(console: Console) -> &'static Layout {
         Console::Nes => &NES,
         Console::Gba => &GBA,
         Console::Snes => &SNES,
-        // Discs can't be opened here (`rom::from_bytes` refuses them), so
-        // no game ever asks for this pad.
-        Console::Ps1 => unreachable!("the web app has no PS1 core"),
+        // Discs and NDS can't be opened here (the web app has no PS1/NDS core).
+        Console::Ps1 | Console::Nds => unreachable!("the web app has no PS1/NDS core"),
     }
 }
 
@@ -341,8 +340,11 @@ mod tests {
 
     #[test]
     fn every_console_has_a_full_pad() {
-        // Disc consoles (PS1) can't run in the browser, so have no pad.
-        for c in Console::ALL.iter().filter(|c| !c.is_disc()) {
+        // Native-only consoles (PS1, NDS) can't run in the browser, so have no pad.
+        for c in Console::ALL
+            .iter()
+            .filter(|c| !c.is_disc() && **c != Console::Nds)
+        {
             c.with_buttons(Covers);
         }
     }

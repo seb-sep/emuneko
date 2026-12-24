@@ -66,6 +66,11 @@ pub const CLEAR_LINE: &str = "\x1b[2K";
 /// Focus in/out reports (`CSI I` / `CSI O`).
 pub const FOCUS_ON: &str = "\x1b[?1004h";
 pub const FOCUS_OFF: &str = "\x1b[?1004l";
+/// SGR button-event + drag mouse tracking (`1002` + `1006`) and optional pixel
+/// coordinates (`1016`).
+pub const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+pub const MOUSE_PIXEL_ON: &str = "\x1b[?1016h";
+pub const MOUSE_OFF: &str = "\x1b[?1016l\x1b[?1006l\x1b[?1002l";
 /// Pop one entry off the kitty keyboard flag stack.
 pub const KBD_POP: &str = "\x1b[<u";
 
@@ -198,6 +203,7 @@ static SAVED_TERMIOS: Mutex<Option<(libc::c_int, libc::termios)>> = Mutex::new(N
 /// What [`teardown`] has to undo.
 static SCREEN_ENTERED: AtomicBool = AtomicBool::new(false);
 static KBD_PUSHED: AtomicBool = AtomicBool::new(false);
+static MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn enable_raw(fd: libc::c_int) -> io::Result<()> {
     let mut t: libc::termios = unsafe { std::mem::zeroed() };
@@ -227,6 +233,9 @@ pub fn teardown(extra: &[u8]) {
     // Kitty keeps a flag stack per screen: pop before leaving the alt screen.
     if KBD_PUSHED.swap(false, Ordering::SeqCst) {
         s += KBD_POP;
+    }
+    if MOUSE_ENABLED.swap(false, Ordering::SeqCst) {
+        s += MOUSE_OFF;
     }
     if SCREEN_ENTERED.swap(false, Ordering::SeqCst) {
         s += FOCUS_OFF;
@@ -281,14 +290,27 @@ impl Terminal {
         Ok(())
     }
 
-    /// Send `queries`, then the kitty keyboard query and a DA1 sentinel, and
-    /// collect the replies. Every terminal answers DA1, and answers in order,
-    /// so once the DA1 reply is in, anything not answered is unsupported. Reads
-    /// byte by byte and stops right after DA1, so key presses that follow stay
-    /// in the tty for the keyboard decoder.
+    /// Enable SGR mouse tracking (and pixel coordinates if `pixel` is true).
+    /// Turned off again by [`teardown`].
+    pub fn enable_mouse(&self, pixel: bool) -> io::Result<()> {
+        let mut out = io::stdout();
+        write!(out, "{MOUSE_ON}")?;
+        if pixel {
+            write!(out, "{MOUSE_PIXEL_ON}")?;
+        }
+        out.flush()?;
+        MOUSE_ENABLED.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Send `queries`, then the kitty keyboard query, SGR-pixel mouse query,
+    /// and a DA1 sentinel, and collect the replies. Every terminal answers DA1,
+    /// and answers in order, so once the DA1 reply is in, anything not answered
+    /// is unsupported. Reads byte by byte and stops right after DA1, so key
+    /// presses that follow stay in the tty for the keyboard decoder.
     pub fn probe(&self, queries: &str, timeout: Duration) -> io::Result<Replies> {
         let mut out = io::stdout();
-        write!(out, "{queries}\x1b[?u\x1b[c")?;
+        write!(out, "{queries}\x1b[?u\x1b[?1016$p\x1b[c")?;
         out.flush()?;
         let mut buf = Vec::with_capacity(256);
         let deadline = Instant::now() + timeout;
@@ -322,6 +344,8 @@ pub struct Replies {
     pub cell_px: Option<(u16, u16)>,
     /// Current kitty keyboard flags (`CSI ? flags u`), if the protocol is supported.
     pub kbd_flags: Option<u32>,
+    /// Terminal supports SGR-pixel mouse mode (`CSI ? 1016 ; 1|2 $ y`).
+    pub mouse_pixel: bool,
     /// Got the DA1 sentinel (so the absence of other answers is meaningful).
     pub da1: bool,
 }
@@ -369,6 +393,11 @@ fn parse_replies(buf: &[u8], res: &mut Replies) -> bool {
                     }
                     b'u' if params.starts_with('?') => {
                         res.kbd_flags = Some(params[1..].parse().unwrap_or(0));
+                    }
+                    b'y' if params.starts_with("?1016;") && params.ends_with('$') => {
+                        // DECRPM: 1 = set, 2 = reset (both mean supported).
+                        let state = &params["?1016;".len()..params.len() - 1];
+                        res.mouse_pixel = matches!(state, "1" | "2");
                     }
                     b't' => {
                         // CSI 6 ; height ; width t

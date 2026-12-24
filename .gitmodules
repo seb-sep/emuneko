@@ -7,3 +7,6 @@
 [submodule "crates/beetle-psx-sys/beetle-psx"]
 	path = crates/beetle-psx-sys/beetle-psx
 	url = https://github.com/libretro/beetle-psx-libretro.git
+[submodule "crates/melonds-sys/melonds"]
+	path = crates/melonds-sys/melonds
+	url = https://github.com/melonDS-emu/melonDS.git

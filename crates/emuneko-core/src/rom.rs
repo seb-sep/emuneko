@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::cores::gba::GbaButton;
+use crate::cores::nds::NdsButton;
 use crate::cores::nes::NesButton;
 use crate::cores::ps1::Ps1Button;
 use crate::cores::snes::SnesButton;
@@ -29,17 +30,20 @@ named_enum! {
         Snes = "snes",
         /// Sony PlayStation (.cue, .m3u, .chd, .pbp).
         Ps1 = "ps1",
+        /// Nintendo DS (.nds).
+        Nds = "nds",
     }
 }
 
 impl Console {
-    /// Short display name: `NES`, `GBA`, `SNES`.
+    /// Short display name: `NES`, `GBA`, `SNES`, `PS1`, `NDS`.
     pub fn label(self) -> &'static str {
         match self {
             Console::Nes => "NES",
             Console::Gba => "GBA",
             Console::Snes => "SNES",
             Console::Ps1 => "PS1",
+            Console::Nds => "NDS",
         }
     }
 
@@ -57,7 +61,7 @@ impl Console {
     /// The extension a ROM for this console gets in the library.
     pub fn extension(self) -> &'static str {
         match self {
-            Console::Nes | Console::Gba => self.name(),
+            Console::Nes | Console::Gba | Console::Nds => self.name(),
             Console::Snes => "sfc",
             Console::Ps1 => "m3u",
         }
@@ -72,6 +76,7 @@ impl Console {
             "sfc" | "smc" => Some(Console::Snes),
             // Not `.bin`: that's a track, named by a `.cue`.
             "cue" | "m3u" | "chd" | "pbp" => Some(Console::Ps1),
+            "nds" => Some(Console::Nds),
             _ => None,
         }
     }
@@ -83,6 +88,7 @@ impl Console {
             Console::Gba => f.with::<GbaButton>(self),
             Console::Snes => f.with::<SnesButton>(self),
             Console::Ps1 => f.with::<Ps1Button>(self),
+            Console::Nds => f.with::<NdsButton>(self),
         }
     }
 }
@@ -136,7 +142,7 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         name,
         data,
         force,
-        " (or pass --console nes|gba|snes|ps1)",
+        " (or pass --console nes|gba|snes|ps1|nds)",
         false,
     )?;
     if !rom.from_zip {
@@ -211,7 +217,8 @@ fn identify(
                     Some(Console::Gba) => ".gba",
                     Some(Console::Snes) => ".sfc or .smc",
                     Some(Console::Ps1) => "cartridge",
-                    None => ".nes, .gba, .sfc or .smc",
+                    Some(Console::Nds) => ".nds",
+                    None => ".nes, .gba, .sfc, .smc or .nds",
                 },
                 if names.is_empty() {
                     "none".into()
@@ -511,7 +518,7 @@ mod tests {
     fn errors_are_clear() {
         let e = |p: &Path, f| format!("{:#}", load(p, f).err().unwrap());
         let p = tmp("none.zip", &make_zip(&[("a.txt", b"x", false)]));
-        assert!(e(&p, None).contains("no .nes, .gba, .sfc or .smc ROM inside (entries: a.txt)"));
+        assert!(e(&p, None).contains("no .nes, .gba, .sfc, .smc or .nds ROM inside (entries: a.txt)"));
         let p = tmp("bad.zip", b"not a zip at all, just some bytes here");
         assert!(e(&p, None).contains("not a zip file"));
         let p = tmp("game.bin", b"x");
