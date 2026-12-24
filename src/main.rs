@@ -1266,7 +1266,7 @@ fn play_loop<C: Core>(
     config: &config::Config,
     path: Option<&Path>,
 ) -> Result<()> {
-    let keymap = cores::keymap::<C::Button>(config).with_context(|| match path {
+    let (keymap, bindings) = cores::bindings::<C::Button>(config).with_context(|| match path {
         Some(p) => format!("in config {}", p.display()),
         None => "in built-in bindings".into(),
     })?;
@@ -1326,6 +1326,7 @@ fn play_loop<C: Core>(
     let mut events = Vec::new();
 
     let mut need_clear = true;
+    let mut need_overlay = false;
     let mut last_size = (0, 0);
     let mut paused = false;
     // Fast-forward key held: FAST_FORWARD frames per paced frame.
@@ -1391,6 +1392,11 @@ fn play_loop<C: Core>(
                             Command::Pause => {
                                 paused = !paused;
                                 pacer.set_paused(paused);
+                                if paused {
+                                    need_overlay = true;
+                                } else {
+                                    need_clear = true;
+                                }
                             }
                             Command::Reset => {
                                 core.reset();
@@ -1465,6 +1471,9 @@ fn play_loop<C: Core>(
             write!(stdout, "{}{}", term::SGR_RESET, term::CLEAR_SCREEN)?;
             hb.invalidate();
             need_clear = false;
+            if paused {
+                need_overlay = true;
+            }
         }
 
         // ---- emulate ----
@@ -1501,6 +1510,15 @@ fn play_loop<C: Core>(
             let last = r.stats;
             win_bytes += last.bytes;
             win_drawn += 1;
+            if paused && (need_overlay || last.cells_changed > 0) {
+                draw_pause_overlay(
+                    &mut stdout,
+                    &bindings,
+                    tc as usize,
+                    (tr as usize).saturating_sub(status_rows),
+                )?;
+                need_overlay = false;
+            }
 
             if let Some((msg, _)) = &notice {
                 let line: String = format!(" {msg}").chars().take(tc as usize).collect();
@@ -1564,6 +1582,162 @@ fn play_loop<C: Core>(
     drop(stdout);
     drop(session);
     Ok(())
+}
+
+/// Draw a centered pause modal with the active controls on top of the frozen
+/// game frame. Every cell inside the box carries an explicit non-default ANSI
+/// background color so it paints above kitty frames placed at `z < INT32_MIN/2`
+/// as well as half-block cells.
+fn draw_pause_overlay(
+    out: &mut impl Write,
+    bindings: &[config::Binding],
+    cols: usize,
+    rows: usize,
+) -> io::Result<()> {
+    if cols < 16 || rows < 5 {
+        return Ok(());
+    }
+    const BG: &str = "\x1b[48;2;24;24;28m";
+    const FG: &str = "\x1b[38;2;235;235;240m";
+    const DIM: &str = "\x1b[38;2;140;145;160m";
+    const BORDER: &str = "\x1b[38;2;110;115;130m";
+    const BOLD: &str = "\x1b[1m";
+
+    let fmt_keys = |b: &config::Binding| -> String {
+        if b.names.is_empty() {
+            "—".into()
+        } else {
+            b.names.join(", ")
+        }
+    };
+    let pad: Vec<(&str, String)> = bindings
+        .iter()
+        .filter(|b| b.path.starts_with("bind."))
+        .map(|b| (b.name, fmt_keys(b)))
+        .collect();
+    let cmds: Vec<(&str, String)> = bindings
+        .iter()
+        .filter(|b| b.path.starts_with("commands."))
+        .map(|b| (b.name, fmt_keys(b)))
+        .collect();
+
+    let key_for = |cmd: &str, fallback: &str| -> String {
+        bindings
+            .iter()
+            .find(|b| b.path == format!("commands.{cmd}"))
+            .and_then(|b| b.names.first())
+            .cloned()
+            .unwrap_or_else(|| fallback.into())
+    };
+    let footer = format!(
+        "{} resume · {} quit",
+        key_for("pause", "p"),
+        key_for("quit", "q")
+    );
+
+    let col_lines = |title: &str, items: &[(&str, String)]| -> Vec<String> {
+        let nw = items
+            .iter()
+            .map(|(n, _)| n.chars().count())
+            .max()
+            .unwrap_or(0);
+        let mut lines = Vec::with_capacity(items.len() + 1);
+        lines.push(title.to_string());
+        for (name, keys) in items {
+            lines.push(format!("{name:<nw$}  {keys}"));
+        }
+        lines
+    };
+
+    let left = col_lines("Controls", &pad);
+    let right = col_lines("Commands", &cmds);
+    let lw = left.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let rw = right.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let gap = 4;
+
+    // Use two side-by-side columns when they fit; otherwise stack them.
+    let two_col = lw + gap + rw + 6 <= cols;
+    let mut body: Vec<(String, bool)> = Vec::new(); // (text, is_heading)
+    if two_col {
+        let n = left.len().max(right.len());
+        for i in 0..n {
+            let l = left.get(i).map(String::as_str).unwrap_or("");
+            let r = right.get(i).map(String::as_str).unwrap_or("");
+            body.push((format!("{l:<lw$}{}{r:<rw$}", " ".repeat(gap)), i == 0));
+        }
+    } else {
+        for (i, s) in left.into_iter().enumerate() {
+            body.push((s, i == 0));
+        }
+        body.push((String::new(), false));
+        for (i, s) in right.into_iter().enumerate() {
+            body.push((s, i == 0));
+        }
+    }
+
+    let inner_w = body
+        .iter()
+        .map(|(s, _)| s.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("paused".len())
+        .max(footer.chars().count())
+        .min(cols.saturating_sub(6));
+    let box_w = inner_w + 6; // `│  ` + inner_w + `  │`
+
+    // Assemble rows: top border, title, blank, body (clipped if needed), blank, footer, bottom border.
+    let max_body = rows.saturating_sub(6);
+    let mut box_rows: Vec<String> = Vec::with_capacity(max_body + 6);
+    box_rows.push(format!("{BG}{BORDER}╭{}╮{}", "─".repeat(box_w - 2), term::SGR_RESET));
+
+    let pad_center = |s: &str, style: &str| -> String {
+        let text: String = s.chars().take(inner_w).collect();
+        let len = text.chars().count();
+        let left_pad = (inner_w - len) / 2;
+        let right_pad = inner_w - len - left_pad;
+        format!(
+            "{BG}{BORDER}│  {style}{}{text}{}{BORDER}  │{}",
+            " ".repeat(left_pad),
+            " ".repeat(right_pad),
+            term::SGR_RESET
+        )
+    };
+    let pad_left = |s: &str, style: &str| -> String {
+        let text: String = s.chars().take(inner_w).collect();
+        let pad = inner_w.saturating_sub(text.chars().count());
+        format!(
+            "{BG}{BORDER}│  {style}{text}{}{BORDER}  │{}",
+            " ".repeat(pad),
+            term::SGR_RESET
+        )
+    };
+
+    box_rows.push(pad_center("paused", &format!("{BOLD}{FG}")));
+    box_rows.push(pad_left("", FG));
+    for (line, is_heading) in body.into_iter().take(max_body) {
+        let style = if is_heading {
+            format!("{BOLD}{DIM}")
+        } else {
+            FG.to_string()
+        };
+        box_rows.push(pad_left(&line, &style));
+    }
+    box_rows.push(pad_left("", FG));
+    box_rows.push(pad_center(&footer, DIM));
+    box_rows.push(format!("{BG}{BORDER}╰{}╯{}", "─".repeat(box_w - 2), term::SGR_RESET));
+
+    let start_col = cols.saturating_sub(box_w) / 2;
+    let start_row = rows.saturating_sub(box_rows.len()) / 2;
+
+    write!(out, "\x1b[?2026h")?;
+    for (i, line) in box_rows.iter().enumerate() {
+        write!(
+            out,
+            "{}{line}",
+            term::move_to(start_col as u16, (start_row + i) as u16)
+        )?;
+    }
+    write!(out, "\x1b[?2026l")
 }
 
 /// Map a 1-based SGR mouse event onto normalized `[0.0, 1.0]` frame

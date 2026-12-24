@@ -33,9 +33,15 @@ pub fn consoles() -> &'static [Console] {
 
 /// Resolve `cfg` for console `B`, after rejecting unknown `[bind.*]`
 /// sections and checking every known console's bindings.
-pub fn keymap<B: PadButton>(cfg: &Config) -> Result<Keymap<B>> {
+/// Resolved keymap and binding list for console `B` from `cfg`.
+pub fn bindings<B: PadButton>(cfg: &Config) -> Result<(Keymap<B>, Vec<crate::config::Binding>)> {
     cfg.check(consoles())?;
-    cfg.keymap::<B>()
+    cfg.bindings::<B>()
+}
+
+#[cfg(test)]
+pub fn keymap<B: PadButton>(cfg: &Config) -> Result<Keymap<B>> {
+    Ok(bindings::<B>(cfg)?.0)
 }
 
 #[cfg(test)]

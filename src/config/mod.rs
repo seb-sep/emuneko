@@ -39,7 +39,9 @@ use serde::de::IgnoredAny;
 use toml::Spanned;
 
 use crate::graphics::{RendererMode, TransmitMode};
-use crate::input::{Command, Keymap};
+use crate::input::Command;
+#[cfg(test)]
+use crate::input::Keymap;
 use emuneko_core::named::Named;
 use emuneko_core::pad::PadButton;
 
@@ -699,6 +701,7 @@ impl Config {
     /// Defaults + this file for console `B`, with every key bound at most
     /// once across the commands and the pad. Only checks `B`'s section; see
     /// [`check`](Self::check) for every console's.
+    #[cfg(test)]
     pub fn keymap<B: PadButton>(&self) -> Result<Keymap<B>> {
         self.bindings::<B>().map(|(km, _)| km)
     }

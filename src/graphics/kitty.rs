@@ -441,8 +441,12 @@ impl KittyGfx {
         let Placement { cols, rows, .. } = self.place;
         let id = self.id;
         // Common keys: transmit+display, fixed image & placement id, quiet,
-        // RGB, scaled to c x r cells, don't move the cursor.
-        let keys = format!("a=T,i={id},p=1,q=2,f=24,s={pw},v={ph},c={cols},r={rows},C=1");
+        // RGB, scaled to c x r cells, don't move the cursor, below non-default
+        // cell backgrounds (z < INT32_MIN/2) so terminal overlays paint on top.
+        const Z_BELOW_BG: i32 = i32::MIN / 2 - 1;
+        let keys = format!(
+            "a=T,i={id},p=1,q=2,f=24,s={pw},v={ph},c={cols},r={rows},C=1,z={Z_BELOW_BG}"
+        );
 
         if self.transmit == Transmit::Shm && self.live {
             self.seq = self.seq.wrapping_add(1);
