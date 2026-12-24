@@ -14,7 +14,8 @@ use anyhow::Result;
 
 use super::bindings::defaults_minus;
 use super::{
-    Binding, Config, Console, GRAPHICS, NES, RULES, SNAPSHOTS, SYNC, commands, section_doc,
+    Binding, CONSOLES_DOC, Config, Console, GRAPHICS, NES, RULES, SNAPSHOTS, SYNC, commands,
+    section_doc,
 };
 use crate::input::keys::{KEY_NAME_HELP, PhysKey, named_keys};
 use emuneko_core::named::doc_lines;
@@ -148,17 +149,6 @@ fn body(cfg: &Config, consoles: &[Console], marks: bool) -> Result<String> {
     }
 
     out.push('\n');
-    comment(&mut out, &clean(section_doc("nes")));
-    out.push_str("[nes]\n");
-    for k in NES {
-        comment(&mut out, &clean(k.doc));
-        match (k.get)(cfg.nes()) {
-            Some((v, line)) => entry(&mut out, k.key, &v, mark(from_line(Some(line)))),
-            None => entry(&mut out, k.key, k.default, mark("default".into())),
-        }
-    }
-
-    out.push('\n');
     comment(&mut out, &clean(section_doc("snapshots")));
     out.push_str("[snapshots]\n");
     for k in SNAPSHOTS {
@@ -186,16 +176,29 @@ fn body(cfg: &Config, consoles: &[Console], marks: bool) -> Result<String> {
     }
 
     out.push('\n');
-    comment(&mut out, &clean(section_doc("bind")));
+    comment(&mut out, &clean(CONSOLES_DOC));
     for (i, (c, bs)) in per.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         } else {
             out.push_str("#\n");
         }
+        if c.name == "nes" {
+            comment(&mut out, &clean(section_doc("nes")));
+            out.push_str("[nes]\n");
+            for k in NES {
+                comment(&mut out, &clean(k.doc));
+                match (k.get)(cfg.nes()) {
+                    Some((v, line)) => entry(&mut out, k.key, &v, mark(from_line(Some(line)))),
+                    None => entry(&mut out, k.key, k.default, mark("default".into())),
+                }
+            }
+            out.push('\n');
+        }
         comment(&mut out, &clean(c.doc));
-        writeln!(out, "[bind.{}]", c.name).unwrap();
-        for b in bs.iter().filter(|b| b.path.starts_with("bind.")) {
+        writeln!(out, "[{}.bind]", c.name).unwrap();
+        let prefix = format!("{}.bind.", c.name);
+        for b in bs.iter().filter(|b| b.path.starts_with(&prefix)) {
             let source = match b.line {
                 Some(_) => from_line(b.line),
                 None => default_mark(&b.dropped),
@@ -267,12 +270,6 @@ flags override the file, which overrides the defaults.
         }
     }
 
-    heading(&mut out, "[nes]");
-    paragraph(&mut out, &clean(section_doc("nes")));
-    for k in NES {
-        knob(&mut out, k.key, k.default, k.doc);
-    }
-
     heading(&mut out, "[snapshots]");
     paragraph(&mut out, &clean(section_doc("snapshots")));
     for k in SNAPSHOTS {
@@ -294,12 +291,19 @@ flags override the file, which overrides the defaults.
         }
     }
 
-    heading(&mut out, "[bind.<console>]");
-    paragraph(&mut out, &clean(section_doc("bind")));
+    heading(&mut out, "[<console>] and [<console>.bind]");
+    paragraph(&mut out, &clean(CONSOLES_DOC));
     let names: Vec<&str> = consoles.iter().map(|c| c.name).collect();
     writeln!(out, "Consoles: {}.\n", names.join(", ")).unwrap();
     for c in consoles {
-        heading(&mut out, &format!("[bind.{}]", c.name));
+        if c.name == "nes" {
+            heading(&mut out, "[nes]");
+            paragraph(&mut out, &clean(section_doc("nes")));
+            for k in NES {
+                knob(&mut out, k.key, k.default, k.doc);
+            }
+        }
+        heading(&mut out, &format!("[{}.bind]", c.name));
         paragraph(&mut out, &clean(c.doc));
         for b in (c.buttons)() {
             knob(&mut out, b.name, &list_str(b.defaults), b.doc);
@@ -443,11 +447,11 @@ mod tests {
         }
         for c in consoles() {
             assert!(!c.doc.trim().is_empty(), "console {} has no doc", c.name);
-            assert!(g.contains(&format!("[bind.{}]", c.name)));
+            assert!(g.contains(&format!("[{}.bind]", c.name)));
             for b in (c.buttons)() {
                 assert!(
                     !b.doc.trim().is_empty(),
-                    "bind.{}.{} has no doc",
+                    "{}.bind.{} has no doc",
                     c.name,
                     b.name
                 );
@@ -517,7 +521,7 @@ mod tests {
 
     #[test]
     fn show_marks_sources_and_round_trips() {
-        let file = "[graphics]\nrenderer = \"halfblock\"\n\n[commands]\npause = [\"F2\", \"p\"]\n\n[bind.gba]\nl = [\"q\", \"u\"]\n";
+        let file = "[graphics]\nrenderer = \"halfblock\"\n\n[commands]\npause = [\"F2\", \"p\"]\n\n[gba.bind]\nl = [\"q\", \"u\"]\n";
         let cfg = Config::parse(file).unwrap();
         let out = show(&cfg, Source::File(Path::new("/x/config.toml")), consoles()).unwrap();
         assert!(out.starts_with("# Effective emuneko config: /x/config.toml merged"));
@@ -538,7 +542,7 @@ mod tests {
         );
         let quit = line("quit");
         assert!(quit.starts_with("quit = [\"escape\"]"), "{quit}");
-        assert!(quit.contains("\"q\" is in bind.gba.l, line 8"), "{quit}");
+        assert!(quit.contains("\"q\" is in gba.bind.l, line 8"), "{quit}");
 
         // The output is a valid config with the same GBA bindings and graphics.
         let again = Config::parse(&out).unwrap();
@@ -560,7 +564,7 @@ mod tests {
 
     #[test]
     fn show_fails_on_bad_bindings() {
-        let cfg = Config::parse("[bind.nes]\na = \"m\"\nb = \"m\"\n").unwrap();
+        let cfg = Config::parse("[nes.bind]\na = \"m\"\nb = \"m\"\n").unwrap();
         assert!(show(&cfg, Source::Missing(None), consoles()).is_err());
     }
 }

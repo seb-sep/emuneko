@@ -1603,7 +1603,7 @@ fn draw_pause_overlay(
     };
     let pad: Vec<(&str, String)> = bindings
         .iter()
-        .filter(|b| b.path.starts_with("bind."))
+        .filter(|b| b.path.contains(".bind."))
         .map(|b| (b.name, fmt_keys(b)))
         .collect();
     let cmds: Vec<(&str, String)> = bindings

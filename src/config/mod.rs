@@ -13,7 +13,10 @@
 //! endpoint = "https://<account-id>.r2.cloudflarestorage.com"
 //! bucket = "emuneko"
 //!
-//! [bind.<console>]   # one per console
+//! [nes]             # console-specific settings (e.g. NES)
+//! crop = true
+//!
+//! [nes.bind]        # pad bindings, one `[<console>.bind]` per console
 //! a = ["x", "k"]      # a list of keys...
 //! start = "enter"     # ...or a single key
 //! select = []         # unbind
@@ -34,7 +37,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 use serde::de::IgnoredAny;
 use toml::Spanned;
 
@@ -85,20 +88,19 @@ key itself never goes here: `credentials` says where it comes from (see
 `emuneko sync --help`).
 ";
 
-/// `[bind]`'s doc.
-const BIND_DOC: &str = "\
-Pads, one section per console. Only the running console's section is
-used, but all of them are checked.
+/// Console sections doc.
+pub const CONSOLES_DOC: &str = "\
+Console-specific settings and pad bindings (`[<console>]` and `[<console>.bind]`).
+Only the running console's section is used, but all of them are checked.
 ";
 
 /// Every top-level section with its doc, in file order.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("commands", Command::DOC),
     ("graphics", GRAPHICS_DOC),
-    ("nes", NES_DOC),
     ("snapshots", SNAPSHOTS_DOC),
     ("sync", SYNC_DOC),
-    ("bind", BIND_DOC),
+    ("nes", NES_DOC),
 ];
 
 /// The doc of top-level section `name` (from [`SECTIONS`]).
@@ -205,15 +207,54 @@ pub fn r2_account(endpoint: &str) -> Option<String> {
 }
 
 /// The file as serde sees it, minus the pads.
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 struct Raw {
     commands: BTreeMap<Spanned<Command>, Keys>,
     graphics: RawGraphics,
     nes: RawNes,
     snapshots: RawSnapshots,
     sync: RawSync,
-    bind: BTreeMap<Spanned<String>, IgnoredAny>,
+    /// Top-level console sections (`[nes]`, `[gba]`, ...), with their spans.
+    consoles: Vec<Spanned<String>>,
+}
+
+impl<'de> Deserialize<'de> for Raw {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> de::Visitor<'de> for V {
+            type Value = Raw;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a config table")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Raw, A::Error> {
+                let mut raw = Raw::default();
+                while let Some(key) = map.next_key::<Spanned<String>>()? {
+                    match key.get_ref().as_str() {
+                        "commands" => raw.commands = map.next_value()?,
+                        "graphics" => raw.graphics = map.next_value()?,
+                        "snapshots" => raw.snapshots = map.next_value()?,
+                        "sync" => raw.sync = map.next_value()?,
+                        "nes" => {
+                            raw.consoles.push(key);
+                            raw.nes = map.next_value()?;
+                        }
+                        _ => {
+                            let _: RawBindOnly = map.next_value()?;
+                            raw.consoles.push(key);
+                        }
+                    }
+                }
+                Ok(raw)
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawBindOnly {
+    bind: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize, Default)]
@@ -221,6 +262,7 @@ struct Raw {
 struct RawNes {
     crop: Option<Spanned<bool>>,
     ntsc: Option<Spanned<bool>>,
+    bind: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize, Default)]
@@ -588,8 +630,8 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config> {
         let raw: Raw = toml::from_str(text)?;
         let mut consoles: Vec<(String, usize)> = raw
-            .bind
-            .into_keys()
+            .consoles
+            .into_iter()
             .map(|k| (k.get_ref().clone(), line(text, k.span().start)))
             .collect();
         consoles.sort_by_key(|c| c.1);
@@ -790,7 +832,7 @@ impl Config {
         out
     }
 
-    /// One error per `[bind.<console>]` section not in `known`.
+    /// One error per `[<console>]` section not in `known`.
     fn unknown_consoles(&self, known: &[&str]) -> Vec<anyhow::Error> {
         let expected: Vec<String> = known.iter().map(|k| format!("`{k}`")).collect();
         self.consoles
@@ -798,7 +840,7 @@ impl Config {
             .filter(|(name, _)| !known.contains(&name.as_str()))
             .map(|(name, line)| {
                 anyhow!(
-                    "unknown console `{name}` in [bind.{name}] (line {line}), expected one of {}",
+                    "unknown console `{name}` in [{name}] (line {line}), expected one of {}",
                     expected.join(", ")
                 )
             })
@@ -862,14 +904,14 @@ mod tests {
 
     #[test]
     fn problems_lists_every_error() {
-        let cfg =
-            Config::parse("[bind.zap]\n[bind.toy]\na = \"q\"\nb = \"q\"\n[bind.zip]\n").unwrap();
+        let cfg = Config::parse("[zap.bind]\n[toy.bind]\na = \"q\"\nb = \"q\"\n[zip.bind]\n")
+            .unwrap();
         let p: Vec<String> = cfg.problems(TOY).iter().map(|e| e.to_string()).collect();
         assert_eq!(p.len(), 3, "{p:?}");
         assert!(p[0].contains("`zap`") && p[0].contains("line 1"), "{p:?}");
         assert!(p[1].contains("`zip`") && p[1].contains("line 5"), "{p:?}");
         assert!(
-            p[2].contains("bind.toy.a (line 3) and bind.toy.b (line 4)"),
+            p[2].contains("toy.bind.a (line 3) and toy.bind.b (line 4)"),
             "{p:?}"
         );
         assert!(cfg.check(TOY).is_err());
@@ -958,12 +1000,12 @@ mod tests {
 
     #[test]
     fn check_consoles() {
-        let cfg = Config::parse("[commands]\n\n[bind.toy]\n[bind.zap]\n").unwrap();
+        let cfg = Config::parse("[commands]\n\n[toy.bind]\n[zap.bind]\n").unwrap();
         assert!(cfg.unknown_consoles(&["zap", "toy"]).is_empty());
         let e = cfg.unknown_consoles(&["toy", "zip"]);
         assert_eq!(
             e[0].to_string(),
-            "unknown console `zap` in [bind.zap] (line 4), expected one of `toy`, `zip`"
+            "unknown console `zap` in [zap] (line 4), expected one of `toy`, `zip`"
         );
     }
 
@@ -999,12 +1041,6 @@ mod tests {
 
     #[test]
     fn every_section_and_setting_is_documented() {
-        let sections: Vec<&str> = SECTIONS.iter().map(|s| s.0).collect();
-        let mut fields = serde_fields::<Raw>().to_vec();
-        let mut want = sections.clone();
-        fields.sort();
-        want.sort();
-        assert_eq!(fields, want);
         for (name, doc) in SECTIONS {
             assert!(!doc.trim().is_empty(), "[{name}]");
         }
@@ -1023,8 +1059,9 @@ mod tests {
             let cfg = Config::parse(&format!("[sync]\n{} = \"x\"\n", k.key)).unwrap();
             assert_eq!((k.get)(cfg.sync()), Some(("x", 2)));
         }
-        let keys: Vec<&str> = NES.iter().map(|k| k.key).collect();
-        assert_eq!(serde_fields::<RawNes>(), keys);
+        let mut nes_keys: Vec<&str> = NES.iter().map(|k| k.key).collect();
+        nes_keys.push("bind");
+        assert_eq!(serde_fields::<RawNes>(), nes_keys);
         for k in NES {
             assert!(!k.doc.trim().is_empty(), "nes.{}", k.key);
             for v in ["true", "false"] {

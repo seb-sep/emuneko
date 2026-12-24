@@ -36,16 +36,17 @@ pub(super) struct Entry<T> {
     keys: Keys,
 }
 
-/// The file again, keeping only `[bind.<B::CONSOLE>]`.
+/// The file again, keeping only `[<B::CONSOLE>.bind]`.
+struct RawPad<B: PadButton>(BTreeMap<Spanned<B>, Keys>);
+
+/// One console's table, keeping only its `bind` subtable (other keys are
+/// checked by `Raw`).
 #[derive(Deserialize)]
 #[serde(bound = "")]
-struct RawPad<B: PadButton> {
+struct ConsoleBind<B: PadButton> {
     #[serde(default)]
-    bind: Section<B>,
+    bind: BTreeMap<Spanned<B>, Keys>,
 }
-
-/// One console's `[bind.*]` entries.
-struct Section<B>(BTreeMap<Spanned<B>, Keys>);
 
 /// Keys bound to one action: `"x"` or `["x", "k"]`, with the names as
 /// written (for `config show`).
@@ -73,13 +74,13 @@ pub struct Binding {
 }
 
 impl Config {
-    /// The `[bind.<B::CONSOLE>]` entries, typed.
+    /// The `[<B::CONSOLE>.bind]` entries, typed.
     fn section<B: PadButton>(&self) -> Result<Vec<Entry<B>>> {
         if self.text.is_empty() {
             return Ok(Vec::new());
         }
         let raw: RawPad<B> = toml::from_str(&self.text)?;
-        Ok(entries(&self.text, raw.bind.0))
+        Ok(entries(&self.text, raw.0))
     }
 
     /// Defaults + this file for console `B`: the keymap, and every command
@@ -96,7 +97,7 @@ impl Config {
         });
         let buttons = B::ALL.iter().map(|&b| Slot {
             action: Action::Button(b),
-            path: format!("bind.{}.{}", B::CONSOLE, b.name()),
+            path: format!("{}.bind.{}", B::CONSOLE, b.name()),
             name: b.name(),
             user: pad.iter().find(|e| e.what == b).map(Entry::erase),
             defaults: b.default_keys(),
@@ -232,27 +233,29 @@ impl<T> Entry<T> {
 // Deserializing key lists
 // --------------------------------------------------------------------------
 
-impl<B> Default for Section<B> {
+impl<B: PadButton> Default for RawPad<B> {
     fn default() -> Self {
-        Section(BTreeMap::new())
+        RawPad(BTreeMap::new())
     }
 }
 
-/// `[bind]`: deserializes `B`'s table and skips the others (they're checked
-/// by their own consoles, and their names by [`Config::check`]).
-impl<'de, B: PadButton> Deserialize<'de> for Section<B> {
+/// Top-level file: deserializes `[<B::CONSOLE>.bind]` and skips every other
+/// section (other consoles are checked by their own types, and unknown
+/// section names by [`Config::check`]).
+impl<'de, B: PadButton> Deserialize<'de> for RawPad<B> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V<B>(PhantomData<B>);
         impl<'de, B: PadButton> de::Visitor<'de> for V<B> {
-            type Value = Section<B>;
+            type Value = RawPad<B>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a table of consoles")
+                f.write_str("a config table")
             }
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Section<B>, A::Error> {
-                let mut out = Section::default();
-                while let Some(console) = map.next_key::<String>()? {
-                    if console == B::CONSOLE {
-                        out = Section(map.next_value()?);
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<RawPad<B>, A::Error> {
+                let mut out = RawPad::default();
+                while let Some(section) = map.next_key::<String>()? {
+                    if section == B::CONSOLE {
+                        let c: ConsoleBind<B> = map.next_value()?;
+                        out = RawPad(c.bind);
                     } else {
                         map.next_value::<IgnoredAny>()?;
                     }
@@ -334,7 +337,7 @@ mod tests {
 
     #[test]
     fn override_replaces_and_steals() {
-        let km = keymap("[bind.toy]\na = \"w\"\n").unwrap();
+        let km = keymap("[toy.bind]\na = \"w\"\n").unwrap();
         assert_eq!(km.get(PhysKey::Char('w')), btn(Btn::A));
         assert_eq!(km.get(PhysKey::Char('x')), None);
         assert_eq!(km.get(PhysKey::Char('k')), None);
@@ -355,7 +358,7 @@ mod tests {
 
     #[test]
     fn unbind_and_list() {
-        let km = keymap("[bind.toy]\nselect = []\nb = [\"z\", \"KeyN\"]\n").unwrap();
+        let km = keymap("[toy.bind]\nselect = []\nb = [\"z\", \"KeyN\"]\n").unwrap();
         assert_eq!(km.get(PhysKey::Char(' ')), None);
         assert_eq!(km.get(PhysKey::Char('n')), btn(Btn::B));
     }
@@ -364,44 +367,44 @@ mod tests {
     fn other_consoles_are_skipped() {
         // Another console's section, even one this pad can't parse, and its
         // keys don't affect this console.
-        let km = keymap("[bind.other]\njump = \"x\"\n[bind.toy]\nb = \"m\"\n").unwrap();
+        let km = keymap("[other.bind]\njump = \"x\"\n[toy.bind]\nb = \"m\"\n").unwrap();
         assert_eq!(km.get(PhysKey::Char('x')), btn(Btn::A));
         assert_eq!(km.get(PhysKey::Char('m')), btn(Btn::B));
     }
 
     #[test]
     fn bindings_report_sources() {
-        let cfg = Config::parse("[commands]\nquit = \"KeyQ\"\n[bind.toy]\nselect = [\"leftshift\"]\nup = [\"escape\"]\n").unwrap();
+        let cfg = Config::parse("[commands]\nquit = \"KeyQ\"\n[toy.bind]\nselect = [\"leftshift\"]\nup = [\"escape\"]\n").unwrap();
         let (_, b) = cfg.bindings::<Btn>().unwrap();
         let get = |p: &str| b.iter().find(|b| b.path == p).unwrap().clone();
         let quit = get("commands.quit");
         assert_eq!((quit.line, quit.names), (Some(2), vec!["KeyQ".to_owned()]));
-        let a = get("bind.toy.a");
+        let a = get("toy.bind.a");
         assert_eq!(
             (a.line, a.names, a.dropped.len()),
             (None, vec!["x".into(), "k".into()], 0)
         );
-        let up = get("bind.toy.up");
+        let up = get("toy.bind.up");
         assert_eq!(up.names, ["escape"]);
         // Select's own entry; Right keeps its defaults.
-        assert_eq!(get("bind.toy.select").names, ["leftshift"]);
-        assert_eq!(get("bind.toy.right").names, ["right", "d"]);
+        assert_eq!(get("toy.bind.select").names, ["leftshift"]);
+        assert_eq!(get("toy.bind.right").names, ["right", "d"]);
         assert_eq!(b.len(), Command::ALL.len() + 5);
 
         // `shift` partly taken leaves the other side, and says by whom.
-        let cfg = Config::parse("[bind.toy]\nup = \"leftshift\"\n").unwrap();
+        let cfg = Config::parse("[toy.bind]\nup = \"leftshift\"\n").unwrap();
         let (_, b) = cfg.bindings::<Btn>().unwrap();
-        let sel = b.iter().find(|b| b.path == "bind.toy.select").unwrap();
+        let sel = b.iter().find(|b| b.path == "toy.bind.select").unwrap();
         assert_eq!(sel.names, ["backspace", "space", "rightshift"]);
         assert_eq!(
             sel.dropped,
-            [("leftshift".to_owned(), "bind.toy.up, line 2".to_owned())]
+            [("leftshift".to_owned(), "toy.bind.up, line 2".to_owned())]
         );
     }
 
     #[test]
     fn errors() {
-        let e = err("[bind.toy]\njump = \"x\"\n");
+        let e = err("[toy.bind]\njump = \"x\"\n");
         assert!(e.contains("line 2"), "{e}");
         assert!(
             e.contains("unknown variant `jump`, expected one of `up`, `right`"),
@@ -412,32 +415,32 @@ mod tests {
             e.contains("line 3") && e.contains("unknown variant `pasue`"),
             "{e}"
         );
-        let e = err("[bind]\ntoy = 5\n");
+        let e = err("[toy]\nbind = 5\n");
         assert!(e.contains("line 2") && e.contains("invalid type"), "{e}");
-        assert!(err("[bind.toy]\na = \"!\"\n").contains("unshifted"));
-        assert!(err("[bind.toy]\na = [\"x\", \"bogus\"]\n").contains("unknown key `bogus`"));
-        assert!(err("[bind.toy]\na = 5\n").contains("a key like"));
-        assert!(err("[bind.toy]\na = \"ctrl+x\"\n").contains("single keys"));
-        assert!(err("[bind.toy]\nup = \"w\"\nb = \"nope\"\n").contains("line 3"));
-        assert!(err("[other]\n").contains("unknown field `other`"));
+        assert!(err("[toy.bind]\na = \"!\"\n").contains("unshifted"));
+        assert!(err("[toy.bind]\na = [\"x\", \"bogus\"]\n").contains("unknown key `bogus`"));
+        assert!(err("[toy.bind]\na = 5\n").contains("a key like"));
+        assert!(err("[toy.bind]\na = \"ctrl+x\"\n").contains("single keys"));
+        assert!(err("[toy.bind]\nup = \"w\"\nb = \"nope\"\n").contains("line 3"));
+        assert!(err("[toy]\nbogus = 1\n").contains("unknown field `bogus`"));
         assert!(err("[commands]\nquit = [\"q\", 1]\n").contains("line 2"));
     }
 
     #[test]
     fn duplicate_keys() {
-        let e = err("[commands]\nreset = \"m\"\n[bind.toy]\na = \"m\"\n");
+        let e = err("[commands]\nreset = \"m\"\n[toy.bind]\na = \"m\"\n");
         assert_eq!(
             e,
-            "`m` is bound to both commands.reset (line 2) and bind.toy.a (line 4)"
+            "`m` is bound to both commands.reset (line 2) and toy.bind.a (line 4)"
         );
-        let e = err("[bind.toy]\na = \"m\"\nb = \"m\"\n");
+        let e = err("[toy.bind]\na = \"m\"\nb = \"m\"\n");
         assert!(
-            e.contains("bind.toy.a (line 2) and bind.toy.b (line 3)"),
+            e.contains("toy.bind.a (line 2) and toy.bind.b (line 3)"),
             "{e}"
         );
-        let e = err("[bind.toy]\na = [\"m\", \"m\"]\n");
-        assert_eq!(e, "`m` is listed twice in bind.toy.a (line 2)");
+        let e = err("[toy.bind]\na = [\"m\", \"m\"]\n");
+        assert_eq!(e, "`m` is listed twice in toy.bind.a (line 2)");
         // `shift` is both sides, so it collides with an explicit side.
-        assert!(err("[bind.toy]\nselect = [\"shift\", \"leftshift\"]\n").contains("listed twice"));
+        assert!(err("[toy.bind]\nselect = [\"shift\", \"leftshift\"]\n").contains("listed twice"));
     }
 }

@@ -76,7 +76,7 @@ mod tests {
         let cfg = Config::parse(text).unwrap();
         assert!(cfg.problems(consoles()).is_empty());
         for c in consoles() {
-            assert!(text.contains(&format!("[bind.{}]", c.name)), "{}", c.name);
+            assert!(text.contains(&format!("[{}.bind]", c.name)), "{}", c.name);
         }
         assert!(text.contains("[graphics]\n"));
         assert_eq!(cfg.renderer(), Some(crate::graphics::RendererMode::Auto));
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn nes_section() {
-        let km = nes("[commands]\npause = \"x\"\n[bind.nes]\nstart = \"p\"\n").unwrap();
+        let km = nes("[commands]\npause = \"x\"\n[nes.bind]\nstart = \"p\"\n").unwrap();
         assert_eq!(
             km.get(PhysKey::Char('x')),
             Some(Action::Command(Command::Pause))
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn gba_section() {
         // The README's example: assigning `q` to L takes it from quit.
-        let toml = "[bind.gba]\nl = [\"q\", \"u\"]\nr = \"e\"\n";
+        let toml = "[gba.bind]\nl = [\"q\", \"u\"]\nr = \"e\"\n";
         let km = keymap::<gba::GbaButton>(&Config::parse(toml).unwrap()).unwrap();
         let b = |c| km.get(PhysKey::Char(c));
         assert_eq!(b('q'), Some(Action::Button(gba::GbaButton::L)));
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn unknown_console() {
-        let e = err("[commands]\n[bind.genesis]\na = \"x\"\n");
+        let e = err("[commands]\n[genesis.bind]\na = \"x\"\n");
         assert!(
             e.contains("unknown console `genesis`")
                 && e.contains("line 2")
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn bad_nes_button() {
-        let e = err("[bind.nes]\njump = \"x\"\n");
+        let e = err("[nes.bind]\njump = \"x\"\n");
         assert!(
             e.contains("line 2") && e.contains("unknown variant `jump`, expected one of `up`"),
             "{e}"
