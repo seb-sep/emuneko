@@ -102,6 +102,9 @@ enum Sub {
     Play {
         #[arg(value_name = "NAME")]
         name: Option<String>,
+        /// Only look among this console's games.
+        #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
+        console: Option<rom::Console>,
         /// Start from a snapshot instead of booting: `latest` (the default
         /// with a bare -s) or its time as `emuneko list NAME` shows it, or
         /// enough of the start of that time to pick one. Snapshots are taken
@@ -144,11 +147,6 @@ enum Sub {
 
 #[derive(clap::Args, Debug)]
 struct Args {
-    /// Which console the ROM is for, instead of guessing from the extension
-    /// (with `play`: only look among that console's games).
-    #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
-    console: Option<rom::Console>,
-
     /// Battery save file to use. Default: none when playing a ROM file
     /// (detached), the game's own .sav with `play`. Only written if the
     /// game saves.
@@ -201,24 +199,26 @@ fn main() -> Result<ExitCode> {
     match cli.command {
         None => match cli.rom.as_deref() {
             Some(rom) => {
-                play(rom, cli.args.save.clone(), &cli.args, None).map(|()| ExitCode::SUCCESS)
+                play(rom, cli.args.save.clone(), &cli.args, None, None).map(|()| ExitCode::SUCCESS)
             }
             None => launch(&cli.args),
         },
         Some(Sub::Play {
             name,
+            console,
             snapshot,
             args,
         }) => {
             let (name, snapshot) = play_target(name, snapshot)?;
-            let game = library::Library::open()?.lookup(&name, args.console)?;
+            let game = library::Library::open()?.lookup(&name, console)?;
             let restore = snapshot.map(|w| game.find_snapshot(&w)).transpose()?;
             let save = args.save.clone().unwrap_or_else(|| game.save());
             let lib = InLibrary {
                 snapshots: game.snapshot_dir(),
                 restore,
             };
-            play(&game.rom, Some(save), &args, Some(lib)).map(|()| ExitCode::SUCCESS)
+            play(&game.rom, Some(save), &args, Some(lib), Some(game.console))
+                .map(|()| ExitCode::SUCCESS)
         }
         Some(Sub::Load {
             roms,
@@ -253,9 +253,9 @@ fn main() -> Result<ExitCode> {
 /// to the launcher (on the game it left), until the user quits it.
 fn launch(args: &Args) -> Result<ExitCode> {
     let lib = library::Library::open()?;
-    let mut tree = launcher::Tree::read(&lib, args.console, None)?;
+    let mut tree = launcher::Tree::read(&lib, None, None)?;
     if tree.is_empty() {
-        return list_empty(&lib, args.console);
+        return list_empty(&lib, None);
     }
     let root = lib.root().display().to_string();
     let root = match std::env::var("HOME") {
@@ -276,7 +276,7 @@ fn launch(args: &Args) -> Result<ExitCode> {
                     Ok((_, summary)) => (Some(summary), None),
                     Err(e) => (Some(format!("sync: {e:#}")), None),
                 };
-                tree = launcher::Tree::read(&lib, args.console, Some(&tree))?;
+                tree = launcher::Tree::read(&lib, None, Some(&tree))?;
                 tree.message = message;
                 tree.status = status;
                 continue;
@@ -289,13 +289,19 @@ fn launch(args: &Args) -> Result<ExitCode> {
             snapshots: pick.game.snapshot_dir(),
             restore: pick.snapshot,
         };
-        let message = play(&pick.game.rom, Some(save), args, Some(in_lib))
-            .err()
-            .map(|e| format!("{name}: {e:#}"));
+        let message = play(
+            &pick.game.rom,
+            Some(save),
+            args,
+            Some(in_lib),
+            Some(pick.game.console),
+        )
+        .err()
+        .map(|e| format!("{name}: {e:#}"));
         if term::quit_signal() {
             return Ok(ExitCode::SUCCESS);
         }
-        tree = launcher::Tree::read(&lib, args.console, Some(&tree))?;
+        tree = launcher::Tree::read(&lib, None, Some(&tree))?;
         tree.message = message;
     }
 }
@@ -332,8 +338,14 @@ struct SnapshotCtx {
 /// Play the ROM at `path`, keeping its battery save in `save` (`None`: in
 /// memory only, gone on exit). Same for every core: the core only ever
 /// sees the Battery.
-fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>) -> Result<()> {
-    let rom = rom::load(path, args.console).map_err(|e| {
+fn play(
+    path: &Path,
+    save: Option<PathBuf>,
+    args: &Args,
+    lib: Option<InLibrary>,
+    console: Option<rom::Console>,
+) -> Result<()> {
+    let rom = rom::load(path, console).map_err(|e| {
         if path.file_name().is_some_and(|n| n == "rom.m3u") && !path.exists() {
             anyhow::anyhow!(
                 "{} doesn't exist yet: this game's discs have no playlist; run `emuneko tidy`",
