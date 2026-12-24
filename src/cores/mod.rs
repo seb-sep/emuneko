@@ -143,9 +143,9 @@ mod tests {
 
     #[test]
     fn unknown_console() {
-        let e = err("[commands]\n[genesis.bind]\na = \"x\"\n");
+        let e = err("[commands]\n[saturn.bind]\na = \"x\"\n");
         assert!(
-            e.contains("unknown console `genesis`")
+            e.contains("unknown console `saturn`")
                 && e.contains("line 2")
                 && e.contains("`nes`, `gba`, `snes`, `ps1`"),
             "{e}"

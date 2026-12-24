@@ -27,7 +27,7 @@ serde_json = "1.0.154"
 [dev-dependencies]
 
 [features]
-default = ["nes", "gba", "snes", "ps1", "nds"]
+default = ["nes", "gba", "snes", "ps1", "nds", "genesis"]
 # NES support via tetanes.
 nes = ["emuneko-core/nes"]
 # Game Boy Advance support via mGBA, built from source (needs cmake, a C
@@ -43,6 +43,8 @@ ps1 = ["emuneko-core/ps1"]
 # Nintendo DS support via upstream melonDS, built from source (needs cmake
 # and a C++17 compiler; GPL-3.0-or-later).
 nds = ["emuneko-core/nds"]
+# Sega Genesis / Mega Drive support via jgenesis's genesis-core (GPL-3.0-only).
+genesis = ["emuneko-core/genesis"]
 
 [workspace]
 members = [

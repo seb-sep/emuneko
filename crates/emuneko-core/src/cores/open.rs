@@ -63,6 +63,7 @@ pub fn open<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Re
         Console::Snes => snes(rom, battery, opts, f),
         Console::Ps1 => ps1(rom, battery, opts, f),
         Console::Nds => nds(rom, battery, opts, f),
+        Console::Genesis => genesis(rom, battery, opts, f),
     }
 }
 
@@ -110,6 +111,14 @@ fn nds<F: WithCore>(rom: Rom, battery: Battery, _: &Options, f: F) -> Result<F::
     f.with(core)
 }
 
+#[cfg(feature = "genesis")]
+fn genesis<F: WithCore>(rom: Rom, battery: Battery, _: &Options, f: F) -> Result<F::Output> {
+    let name = rom.name;
+    let core = super::genesis::GenesisCore::load(rom.data, battery)
+        .map_err(|e| e.context(format!("loading Genesis ROM {name}")))?;
+    f.with(core)
+}
+
 #[cfg(not(feature = "nes"))]
 fn nes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
     left_out(&rom, "nes")
@@ -135,12 +144,18 @@ fn nds<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output
     left_out(&rom, "nds")
 }
 
+#[cfg(not(feature = "genesis"))]
+fn genesis<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
+    left_out(&rom, "genesis")
+}
+
 #[cfg(not(all(
     feature = "nes",
     feature = "gba",
     feature = "snes",
     feature = "ps1",
-    feature = "nds"
+    feature = "nds",
+    feature = "genesis"
 )))]
 fn left_out<T>(rom: &Rom, feature: &str) -> Result<T> {
     bail!(
@@ -165,6 +180,7 @@ pub fn supported(console: Console) -> bool {
         Console::Snes => cfg!(feature = "snes"),
         Console::Ps1 => cfg!(feature = "ps1"),
         Console::Nds => cfg!(feature = "nds"),
+        Console::Genesis => cfg!(feature = "genesis"),
     }
 }
 

@@ -12,6 +12,10 @@ md-5 = "0.11.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tetanes-core = { version = "0.17", optional = true }
+genesis-core = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
+genesis-config = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
+jgenesis-common = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
+bincode = { version = "2", optional = true }
 mgba-sys = { path = "../mgba-sys", optional = true }
 melonds-sys = { path = "../melonds-sys", optional = true }
 snes9x-sys = { path = "../snes9x-sys", optional = true }
@@ -46,3 +50,6 @@ ps1 = ["dep:beetle-psx-sys", "libretro"]
 # Nintendo DS via upstream melonDS, built from source (see crates/melonds-sys);
 # native only, GPL-3.0-or-later. The button enum is always there.
 nds = ["dep:melonds-sys"]
+# Sega Genesis / Mega Drive via jgenesis's pure-Rust genesis-core (GPL-3.0-only).
+# The button enum is always there.
+genesis = ["dep:genesis-core", "dep:genesis-config", "dep:jgenesis-common", "dep:bincode"]

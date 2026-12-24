@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::cores::gba::GbaButton;
+use crate::cores::genesis::GenesisButton;
 use crate::cores::nds::NdsButton;
 use crate::cores::nes::NesButton;
 use crate::cores::ps1::Ps1Button;
@@ -32,11 +33,13 @@ named_enum! {
         Ps1 = "ps1",
         /// Nintendo DS (.nds).
         Nds = "nds",
+        /// Sega Genesis / Mega Drive (.md, .gen, .smd).
+        Genesis = "genesis",
     }
 }
 
 impl Console {
-    /// Short display name: `NES`, `GBA`, `SNES`, `PS1`, `NDS`.
+    /// Short display name: `NES`, `GBA`, `SNES`, `PS1`, `NDS`, `Genesis`.
     pub fn label(self) -> &'static str {
         match self {
             Console::Nes => "NES",
@@ -44,6 +47,7 @@ impl Console {
             Console::Snes => "SNES",
             Console::Ps1 => "PS1",
             Console::Nds => "NDS",
+            Console::Genesis => "Genesis",
         }
     }
 
@@ -64,6 +68,7 @@ impl Console {
             Console::Nes | Console::Gba | Console::Nds => self.name(),
             Console::Snes => "sfc",
             Console::Ps1 => "m3u",
+            Console::Genesis => "md",
         }
     }
 
@@ -77,6 +82,7 @@ impl Console {
             // Not `.bin`: that's a track, named by a `.cue`.
             "cue" | "m3u" | "chd" | "pbp" => Some(Console::Ps1),
             "nds" => Some(Console::Nds),
+            "md" | "gen" | "smd" => Some(Console::Genesis),
             _ => None,
         }
     }
@@ -89,6 +95,7 @@ impl Console {
             Console::Snes => f.with::<SnesButton>(self),
             Console::Ps1 => f.with::<Ps1Button>(self),
             Console::Nds => f.with::<NdsButton>(self),
+            Console::Genesis => f.with::<GenesisButton>(self),
         }
     }
 }
@@ -142,7 +149,7 @@ pub fn load(path: &Path, force: Option<Console>) -> Result<Rom> {
         name,
         data,
         force,
-        " (or pass --console nes|gba|snes|ps1|nds)",
+        " (or pass --console nes|gba|snes|ps1|nds|genesis)",
         false,
     )?;
     if !rom.from_zip {
@@ -166,12 +173,15 @@ pub fn from_bytes(name: &str, data: Vec<u8>, force: Option<Console>) -> Result<R
 
 impl Console {
     /// The console a ROM image is for, from its header: the iNES magic
-    /// (`NES` 0x1A) or the GBA header's fixed 0x96 at 0xB2.
+    /// (`NES` 0x1A), the GBA header's fixed 0x96 at 0xB2, or the Genesis
+    /// `SEGA ` header at 0x100.
     pub fn sniff(data: &[u8]) -> Option<Console> {
         if data.starts_with(b"NES\x1a") {
             Some(Console::Nes)
         } else if data.get(0xB2) == Some(&0x96) && data.len() >= 0xC0 {
             Some(Console::Gba)
+        } else if data.get(0x100..0x105) == Some(b"SEGA ") {
+            Some(Console::Genesis)
         } else {
             None
         }
@@ -218,7 +228,8 @@ fn identify(
                     Some(Console::Snes) => ".sfc or .smc",
                     Some(Console::Ps1) => "cartridge",
                     Some(Console::Nds) => ".nds",
-                    None => ".nes, .gba, .sfc, .smc or .nds",
+                    Some(Console::Genesis) => ".md, .gen or .smd",
+                    None => ".nes, .gba, .sfc, .smc, .nds, .md, .gen or .smd",
                 },
                 if names.is_empty() {
                     "none".into()
@@ -518,7 +529,10 @@ mod tests {
     fn errors_are_clear() {
         let e = |p: &Path, f| format!("{:#}", load(p, f).err().unwrap());
         let p = tmp("none.zip", &make_zip(&[("a.txt", b"x", false)]));
-        assert!(e(&p, None).contains("no .nes, .gba, .sfc, .smc or .nds ROM inside (entries: a.txt)"));
+        assert!(
+            e(&p, None)
+                .contains("no .nes, .gba, .sfc, .smc, .nds, .md, .gen or .smd ROM inside (entries: a.txt)")
+        );
         let p = tmp("bad.zip", b"not a zip at all, just some bytes here");
         assert!(e(&p, None).contains("not a zip file"));
         let p = tmp("game.bin", b"x");
