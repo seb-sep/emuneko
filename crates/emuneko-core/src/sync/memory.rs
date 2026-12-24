@@ -45,6 +45,10 @@ impl Files for MemoryFiles {
         self.files.borrow_mut().insert(path.into(), data.into());
         Ok(())
     }
+    fn delete(&self, path: &str) -> Result<()> {
+        self.files.borrow_mut().remove(path);
+        Ok(())
+    }
 }
 
 /// A bucket in memory, with S3's conditional writes and `Content-MD5`
@@ -54,8 +58,10 @@ impl Files for MemoryFiles {
 /// [`check`](super::check).
 #[derive(Default)]
 pub struct MemoryRemote {
-    /// Path → (contents, ETag).
-    pub objects: BTreeMap<String, (Vec<u8>, String)>,
+    /// Path → (contents, ETag, modified Unix seconds).
+    pub objects: BTreeMap<String, (Vec<u8>, String, Option<i64>)>,
+    /// Simulated clock (Unix seconds) stamped on writes when set.
+    pub now: Option<i64>,
     pub opaque: bool,
     /// Store regardless of [`Cond`].
     pub ignores_conditions: bool,
@@ -66,7 +72,7 @@ pub struct MemoryRemote {
     writes: u64,
     /// Runs before each put, e.g. to race another machine's write.
     #[allow(clippy::type_complexity)]
-    pub before_put: Option<Box<dyn FnMut(&mut BTreeMap<String, (Vec<u8>, String)>)>>,
+    pub before_put: Option<Box<dyn FnMut(&mut BTreeMap<String, (Vec<u8>, String, Option<i64>)>)>>,
 }
 
 impl MemoryRemote {
@@ -80,13 +86,14 @@ impl MemoryRemote {
     /// Store `data` unconditionally (another machine's upload).
     pub fn set(&mut self, path: &str, data: &str) {
         let etag = self.etag(data.as_bytes());
-        self.objects.insert(path.into(), (data.into(), etag));
+        self.objects
+            .insert(path.into(), (data.into(), etag, self.now));
     }
 
     pub fn get_str(&self, path: &str) -> Option<String> {
         self.objects
             .get(path)
-            .map(|(d, _)| String::from_utf8_lossy(d).into_owned())
+            .map(|(d, _, _)| String::from_utf8_lossy(d).into_owned())
     }
 
     fn etag(&mut self, data: &[u8]) -> String {
@@ -108,12 +115,13 @@ impl Remote for MemoryRemote {
         Ok(self
             .objects
             .iter()
-            .map(|(p, (d, e))| {
+            .map(|(p, (d, e, m))| {
                 (
                     p.clone(),
                     Object {
                         etag: e.clone(),
                         size: d.len() as u64,
+                        modified: *m,
                     },
                 )
             })
@@ -122,7 +130,7 @@ impl Remote for MemoryRemote {
 
     fn get(&mut self, path: &str) -> Result<(Vec<u8>, String)> {
         match self.objects.get(path) {
-            Some((d, e)) => Ok((d.clone(), e.clone())),
+            Some((d, e, _)) => Ok((d.clone(), e.clone())),
             None => bail!("{path}: no such object"),
         }
     }
@@ -134,7 +142,7 @@ impl Remote for MemoryRemote {
         if Md5::of(data) != md5 && !self.ignores_md5 {
             return Ok(Put::Corrupt);
         }
-        let current = self.objects.get(path).map(|(_, e)| e.as_str());
+        let current = self.objects.get(path).map(|(_, e, _)| e.as_str());
         let ok = match cond {
             Cond::Absent => current.is_none(),
             Cond::Matches(e) => current == Some(e.as_str()),
@@ -144,7 +152,7 @@ impl Remote for MemoryRemote {
         }
         let etag = self.etag(data);
         self.objects
-            .insert(path.into(), (data.into(), etag.clone()));
+            .insert(path.into(), (data.into(), etag.clone(), self.now));
         Ok(Put::Stored { etag })
     }
 
@@ -180,10 +188,12 @@ mod tests {
         }
 
         fn plan(&self, remote: &mut MemoryRemote) -> Plan {
+            let now = remote.now.unwrap_or(0);
             plan(
                 &scan(&self.files).unwrap(),
                 &listing(remote).unwrap(),
                 &self.base,
+                now,
             )
         }
 
@@ -310,7 +320,7 @@ mod tests {
         r.before_put = Some(Box::new(|objects| {
             let d = "elsewhere".as_bytes().to_vec();
             let e = Md5::of(&d).hex();
-            objects.insert(SAV.into(), (d, e));
+            objects.insert(SAV.into(), (d, e, None));
         }));
         let moved = laptop.sync(&mut r, None).unwrap();
         assert!(moved[0].starts_with("FAILED") && moved[0].contains("changed in the bucket"));
@@ -341,13 +351,39 @@ mod tests {
     }
 
     #[test]
-    fn deleted_files_come_back() {
+    fn deletions_propagate_and_tombstones_gc() {
         let mut r = MemoryRemote::default();
+        r.now = Some(1_800_000_000);
         let mut laptop = Machine::new(&[(ROM, "rom"), (SAV, "day 1")]);
+        let mut desk = Machine::new(&[]);
         laptop.sync(&mut r, None).unwrap();
+        desk.sync(&mut r, None).unwrap();
+
+        // Delete on laptop -> writes tombstone -> desktop deletes local copy.
         laptop.files.files.borrow_mut().remove(SAV);
         assert_eq!(laptop.sync(&mut r, None), Ok(vec![SAV.into()]));
-        assert_eq!(laptop.files.get(SAV).as_deref(), Some("day 1"));
+        assert_eq!(r.objects[SAV].0, TOMBSTONE);
+        assert_eq!(desk.sync(&mut r, None), Ok(vec![SAV.into()]));
+        assert_eq!(desk.files.get(SAV), None);
+
+        // Fresh machine doesn't download the tombstone.
+        let mut fresh = Machine::new(&[]);
+        assert_eq!(fresh.sync(&mut r, None), Ok(vec![ROM.into()]));
+        assert_eq!(fresh.files.get(SAV), None);
+
+        // Before TTL, tombstone stays in the bucket.
+        r.now = r.now.map(|t| t + TOMBSTONE_TTL_SECS - 1);
+        assert_eq!(laptop.sync(&mut r, None), Ok(vec![]));
+        assert!(r.objects.contains_key(SAV));
+
+        // After TTL, sync GCs the tombstone and forgets its base entry.
+        r.now = r.now.map(|t| t + 1);
+        assert_eq!(laptop.sync(&mut r, None), Ok(vec![SAV.into()]));
+        assert!(!r.objects.contains_key(SAV));
+        assert!(laptop.base.get(SAV).is_none());
+        // Desktop also forgets its base entry on next sync.
+        assert_eq!(desk.sync(&mut r, None), Ok(vec![]));
+        assert!(desk.base.get(SAV).is_none());
     }
 
     #[test]

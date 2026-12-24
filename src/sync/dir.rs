@@ -98,6 +98,26 @@ impl Files for Dir {
         write_atomic(&p, data).with_context(|| format!("writing {}", p.display()))
     }
 
+    fn delete(&self, rel: &str) -> Result<()> {
+        let p = self.path(rel);
+        match fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).with_context(|| format!("deleting {}", p.display())),
+        }
+        // Clean up empty subfolders (e.g. an emptied `snapshots/`), stopping at `self.root`.
+        let mut dir = p.parent();
+        while let Some(d) = dir
+            && d != self.root
+        {
+            if fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+        Ok(())
+    }
+
     fn stat(&self, rel: &str) -> Result<Option<Local>> {
         let p = self.path(rel);
         let file = match fs::File::open(&p) {

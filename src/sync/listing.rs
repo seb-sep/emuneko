@@ -18,6 +18,8 @@ pub struct Listed {
     /// Bare (no quotes), if the store sent one.
     pub etag: Option<String>,
     pub size: u64,
+    /// Raw `<LastModified>` timestamp, if the store sent one.
+    pub modified: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,10 +116,14 @@ pub fn parse(xml: &str) -> Result<Page> {
             .map(|s| s.trim().parse().context("a listed size isn't a number"))
             .transpose()?
             .unwrap_or(0);
+        let modified = element(c, "LastModified")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         objects.push(Listed {
             key: decode(key)?,
             etag,
             size,
+            modified,
         });
     }
     let truncated = element(xml, "IsTruncated").is_some_and(|t| t.trim() == "true");
@@ -156,12 +162,14 @@ mod tests {
                 Listed {
                     key: "roms/gba/Zelda (USA)/zelda.sav".into(),
                     etag: Some("d41d8cd98f00b204e9800998ecf8427e".into()),
-                    size: 65536
+                    size: 65536,
+                    modified: Some("2026-11-01T00:00:00.000Z".into()),
                 },
                 Listed {
                     key: "roms/nes/A&B/a.nes".into(),
                     etag: Some("abc-2".into()),
-                    size: 3
+                    size: 3,
+                    modified: None,
                 },
             ]
         );

@@ -13,8 +13,10 @@
 //!
 //! A side that differs from the base changed since then and is the one to
 //! keep; if both did, it's a conflict, and nothing happens until the user
-//! picks a side ([`Prefer`]). A file on one side only is copied to the
-//! other: deletions don't sync, so a file deleted on one side comes back.
+//! picks a side ([`Prefer`]). Deletions sync through in-place tombstones:
+//! deleting a previously synced file replaces the remote object with
+//! [`TOMBSTONE`], which propagates the deletion to other machines and is
+//! garbage-collected after [`TOMBSTONE_TTL_SECS`].
 //!
 //! For an object uploaded in one piece the ETag is its MD5, so identical
 //! files match even with no base (a second machine, or a lost
@@ -139,12 +141,40 @@ pub struct Local {
     pub size: u64,
 }
 
+/// In-place sentinel written to the bucket when a synced file is deleted.
+pub const TOMBSTONE: &[u8] = b"EMUNEKO\x1aDELETED\n";
+
+/// How long a remote tombstone is kept before sync garbage-collects it (30 days).
+pub const TOMBSTONE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
+/// MD5 digest of [`TOMBSTONE`].
+pub fn tombstone_md5() -> Md5 {
+    Md5::of(TOMBSTONE)
+}
+
 /// An object in the bucket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
     /// Without quotes ([`bare_etag`]).
     pub etag: String,
     pub size: u64,
+    /// When the object was last modified (Unix seconds), if the store sent it.
+    pub modified: Option<i64>,
+}
+
+impl Object {
+    /// Whether this object is an in-place deletion tombstone.
+    pub fn is_tombstone(&self) -> bool {
+        self.size == TOMBSTONE.len() as u64 && Md5::from_etag(&self.etag) == Some(tombstone_md5())
+    }
+
+    /// Whether this object is a tombstone old enough to garbage-collect at `now`.
+    pub fn is_expired_tombstone(&self, now: i64) -> bool {
+        self.is_tombstone()
+            && self
+                .modified
+                .is_some_and(|m| now.saturating_sub(m) >= TOMBSTONE_TTL_SECS)
+    }
 }
 
 /// The game library, as `/`-separated paths relative to `roms/`
@@ -158,6 +188,8 @@ pub trait Files {
     /// Create or replace `path` (and its folders) with exactly `data`, so a
     /// crash leaves the old or the new file, never a mix.
     fn write(&self, path: &str, data: &[u8]) -> Result<()>;
+    /// Remove `path`, if it's there.
+    fn delete(&self, path: &str) -> Result<()>;
     /// The file's MD5 and size, or `None` if it's not there. A store that
     /// can hash a file without holding it in memory (or remember the answer)
     /// overrides this; [`scan`] uses it, so only uploads read whole files.
@@ -198,8 +230,8 @@ pub trait Remote {
     /// Store `data` (whose MD5 is `md5`, for the store to check) if `cond`
     /// holds.
     fn put(&mut self, path: &str, data: &[u8], md5: Md5, cond: &Cond) -> Result<Put>;
-    /// Remove the object, if it's there (only [`check::check`] does, to
-    /// clean up after itself).
+    /// Remove the object, if it's there (used by [`check::check`] and
+    /// tombstone garbage collection).
     fn delete(&mut self, path: &str) -> Result<()>;
 }
 
@@ -292,8 +324,8 @@ fn apply_one(
     let path = step.path.as_str();
     match &step.action {
         Action::Conflict => unreachable!("apply refuses conflicts"),
-        Action::Record { local, etag } => {
-            base.insert(path, Entry::new(local.md5, local.size, etag));
+        Action::Record(entry) => {
+            base.insert(path, entry.clone());
         }
         Action::Upload(cond) => {
             // What's there now, which may have changed since the scan (a
@@ -329,6 +361,42 @@ fn apply_one(
             }
             files.write(path, &data)?;
             base.insert(path, Entry::new(md5, data.len() as u64, &etag));
+        }
+        Action::DeleteLocal { local } => {
+            let now = files.read(path)?.map(|d| Md5::of(&d));
+            if let Some(now) = now
+                && now != local.md5
+            {
+                bail!("changed here during the sync (is a game running?); sync again");
+            }
+            files.delete(path)?;
+            let etag = step
+                .remote
+                .as_ref()
+                .expect("delete-local has a remote tombstone")
+                .etag
+                .as_str();
+            base.insert(path, Entry::tombstone(etag));
+        }
+        Action::DeleteRemote(cond) => {
+            if files.read(path)?.is_some() {
+                bail!("reappeared here during the sync (is a game running?); sync again");
+            }
+            let md5 = tombstone_md5();
+            match remote.put(path, TOMBSTONE, md5, cond)? {
+                Put::Stored { etag } => {
+                    base.insert(path, Entry::tombstone(&etag));
+                }
+                Put::Changed => bail!(
+                    "changed in the bucket during the sync (another machine?); not \
+                     deleting it, sync again"
+                ),
+                Put::Corrupt => bail!("the delete marker was damaged on the way; sync again"),
+            }
+        }
+        Action::GcTombstone => {
+            remote.delete(path)?;
+            base.remove(path);
         }
     }
     Ok(())

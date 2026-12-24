@@ -229,7 +229,19 @@ impl Remote for S3 {
                     Some(e) => e,
                     None => self.head(&o.key)?,
                 };
-                out.push((path.to_owned(), Object { etag, size: o.size }));
+                let modified = o
+                    .modified
+                    .as_deref()
+                    .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                    .map(|t| t.as_second());
+                out.push((
+                    path.to_owned(),
+                    Object {
+                        etag,
+                        size: o.size,
+                        modified,
+                    },
+                ));
             }
             match page.next {
                 Some(t) => token = Some(t),

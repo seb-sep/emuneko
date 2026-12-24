@@ -25,12 +25,14 @@ mod sigv4;
 
 pub const HELP: &str = "\
 Compares every file under ~/.emuneko/roms/<console>/<game>/ (ROMs, saves,
-game.toml) with the bucket set in the config's [sync] section, by content,
-and copies whichever side changed since the last sync. Files only on one side
-are copied over; deletions don't sync, so a file deleted on one side comes
-back. If a file changed on both sides, nothing is copied until you rerun
-with --prefer local or --prefer remote. ~/.emuneko/sync.json remembers the
-last sync.
+snapshots, game.toml) with the bucket set in the config's [sync] section, by
+content, and copies whichever side changed since the last sync. Files deleted
+after syncing are replaced in the bucket by a small delete marker (tombstone)
+so other machines delete them too; markers older than 30 days are
+garbage-collected during sync. If a file changed on both sides (including
+deleted on one side and modified on the other), nothing is copied until you
+rerun with --prefer local or --prefer remote. ~/.emuneko/sync.json remembers
+the last sync.
 
 The access key comes from EMUNEKO_SYNC_ACCESS_KEY_ID and
 EMUNEKO_SYNC_SECRET_ACCESS_KEY if they're set, and otherwise from where
@@ -158,7 +160,8 @@ fn sync_with(
     println!("Syncing {} with {location}", files.path("").display());
     let local = sync::scan(files)?;
     let listed = sync::listing(remote)?;
-    let mut plan = sync::plan(&local, &listed, &base);
+    let now = jiff::Timestamp::now().as_second();
+    let mut plan = sync::plan(&local, &listed, &base, now);
     if let Some(side) = cmd.prefer {
         plan = plan.resolve(match side {
             Side::Local => Prefer::Local,
@@ -250,7 +253,9 @@ fn print_step(step: &Step, files: &dir::Dir, outcome: Option<&Outcome>) {
     let verb = match step.action {
         Action::Upload(_) => "upload",
         Action::Download { .. } => "download",
-        Action::Record { .. } => "same",
+        Action::DeleteLocal { .. } | Action::DeleteRemote(_) => "delete",
+        Action::GcTombstone => "gc",
+        Action::Record(_) => "same",
         Action::Conflict => "CONFLICT",
     };
     let line = format!("  {verb:9} {}  ({})", step.path, step.reason.describe());
@@ -259,19 +264,22 @@ fn print_step(step: &Step, files: &dir::Dir, outcome: Option<&Outcome>) {
         _ => println!("{line}"),
     }
     if step.action == Action::Conflict {
-        let here = step.local.map(|l| {
-            let when = fs::metadata(files.path(&step.path))
-                .and_then(|m| m.modified())
-                .map(|t| format!(", modified {}", library::ago(t)))
-                .unwrap_or_default();
-            format!("{}{when}", library::size(l.size))
-        });
-        let there = step.remote.as_ref().map(|r| library::size(r.size));
-        println!(
-            "            here: {}; bucket: {}",
-            here.unwrap_or_default(),
-            there.unwrap_or_default()
-        );
+        let here = match step.local {
+            Some(l) => {
+                let when = fs::metadata(files.path(&step.path))
+                    .and_then(|m| m.modified())
+                    .map(|t| format!(", modified {}", library::ago(t)))
+                    .unwrap_or_default();
+                format!("{}{when}", library::size(l.size))
+            }
+            None => "deleted".into(),
+        };
+        let there = match step.remote.as_ref() {
+            Some(r) if r.is_tombstone() => "deleted".into(),
+            Some(r) => library::size(r.size),
+            None => String::new(),
+        };
+        println!("            here: {here}; bucket: {there}");
     }
 }
 
@@ -279,21 +287,39 @@ fn summary(plan: &Plan, dry_run: bool) {
     let count = |f: fn(&Action) -> bool| plan.steps.iter().filter(|s| f(&s.action)).count();
     let up = count(|a| matches!(a, Action::Upload(_)));
     let down = count(|a| matches!(a, Action::Download { .. }));
-    let same = count(|a| matches!(a, Action::Record { .. }));
-    let total = plan.steps.len() + plan.in_sync;
-    let lead = if dry_run { "Would upload" } else { "Uploaded" };
-    let down_word = if dry_run { "download" } else { "downloaded" };
-    if up + down == 0 && plan.conflicts().count() == 0 {
+    let del = count(|a| matches!(a, Action::DeleteLocal { .. } | Action::DeleteRemote(_)));
+    let gc = count(|a| matches!(a, Action::GcTombstone));
+    let same = count(|a| matches!(a, Action::Record(_)));
+    let total = plan.in_sync + up + down + same;
+    if up + down + del + gc == 0 && plan.conflicts().count() == 0 {
         println!(
             "Everything is in sync ({total} file{}).",
             if total == 1 { "" } else { "s" }
         );
         return;
     }
-    println!(
-        "{lead} {up}, {down_word} {down}; {} already in sync.",
-        plan.in_sync + same
-    );
+    let mut parts = Vec::new();
+    let lead = if dry_run { "Would " } else { "" };
+    if dry_run {
+        parts.push(format!("{lead}upload {up}"));
+        parts.push(format!("download {down}"));
+        if del > 0 {
+            parts.push(format!("delete {del}"));
+        }
+        if gc > 0 {
+            parts.push(format!("gc {gc}"));
+        }
+    } else {
+        parts.push(format!("Uploaded {up}"));
+        parts.push(format!("downloaded {down}"));
+        if del > 0 {
+            parts.push(format!("deleted {del}"));
+        }
+        if gc > 0 {
+            parts.push(format!("gc'd {gc}"));
+        }
+    }
+    println!("{}; {} already in sync.", parts.join(", "), plan.in_sync + same);
 }
 
 #[cfg(test)]
@@ -373,6 +399,18 @@ mod tests {
             a.read("gba/Zelda (USA)/zelda.sav").unwrap().as_deref(),
             Some(&b"b"[..])
         );
+
+        // Delete a synced snapshot on a; b deletes its copy and the emptied snapshots/ folder.
+        let snap = "gba/Zelda (USA)/snapshots/2026-11-07T15-04-05Z.ens";
+        a.write(snap, b"snap").unwrap();
+        sync_with(&a, remote, &sa, &cmd(None, false)).unwrap();
+        sync_with(&b, remote, &sb, &cmd(None, false)).unwrap();
+        assert_eq!(b.read(snap).unwrap().as_deref(), Some(&b"snap"[..]));
+        a.delete(snap).unwrap();
+        sync_with(&a, remote, &sa, &cmd(None, false)).unwrap();
+        sync_with(&b, remote, &sb, &cmd(None, false)).unwrap();
+        assert_eq!(b.read(snap).unwrap(), None);
+        assert!(!b.path("gba/Zelda (USA)/snapshots").exists());
 
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&sa).unwrap()).unwrap();

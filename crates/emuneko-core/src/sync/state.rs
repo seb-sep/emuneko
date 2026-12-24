@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{Md5, bare_etag};
+use super::{Md5, TOMBSTONE, bare_etag, tombstone_md5};
 
 /// The JSON format's version.
 const VERSION: u32 = 1;
@@ -48,6 +48,16 @@ impl Entry {
             size,
             etag: (Md5::from_etag(etag) != Some(md5)).then(|| etag.to_owned()),
         }
+    }
+
+    /// A base entry recording a synced deletion tombstone.
+    pub fn tombstone(etag: &str) -> Entry {
+        Entry::new(tombstone_md5(), TOMBSTONE.len() as u64, etag)
+    }
+
+    /// Whether this entry records a deletion tombstone.
+    pub fn is_tombstone(&self) -> bool {
+        self.size == TOMBSTONE.len() as u64 && self.md5 == tombstone_md5()
     }
 
     /// The ETag the object had (bare).

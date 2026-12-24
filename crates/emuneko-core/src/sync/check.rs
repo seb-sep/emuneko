@@ -208,7 +208,7 @@ mod tests {
         // (if any) still goes.
         let mut r = MemoryRemote::default();
         r.before_put = Some(Box::new(|o| {
-            o.insert(".emuneko-check/n".into(), (vec![], "x".into()));
+            o.insert(".emuneko-check/n".into(), (vec![], "x".into(), None));
         }));
         assert!(check(&mut r, "n").is_err());
         assert!(r.objects.is_empty());
