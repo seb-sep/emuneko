@@ -2,6 +2,7 @@
 name = "libretro-build"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "build.rs helper: compiles a libretro core with its symbols prefixed, and generates its Rust API table"
 publish = false
 

@@ -1,6 +1,7 @@
-# Release binaries of the terminal app, all three consoles, for macOS on
-# Apple silicon and x86_64 Linux. Run by hand (Actions > Release builds >
-# Run workflow); each run uploads one archive per target as an artifact.
+# Release binaries of the terminal app (default consoles: NES, GBA, SNES, PS1,
+# NDS, Genesis) for macOS on Apple silicon and x86_64 Linux. Run by hand
+# (Actions > Release builds > Run workflow); each run uploads one archive per
+# target as an artifact.
 name: Release builds
 
 on:
@@ -11,8 +12,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # macOS: what Rust targets anyway, and what mGBA and Snes9x (built by cmake
-  # and cc) then target too, instead of the runner's own macOS version.
+  # macOS: what Rust targets anyway, and what native C/C++ cores (mGBA,
+  # Beetle PSX, melonDS) built by cmake and cc then target too, instead of the
+  # runner's own macOS version.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
@@ -32,12 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # mGBA and Snes9x are built from these.
+          # Native C/C++ cores (mGBA, Beetle PSX, melonDS) are built from these.
           submodules: recursive
 
       - name: Linux build dependencies
         if: runner.os == 'Linux'
-        # cmake, make and a C compiler for mGBA, g++ for Snes9x, libclang
+        # cmake, make, C/C++ compilers for mGBA/Beetle PSX/melonDS, libclang
         # for bindgen, ALSA headers for audio (cpal).
         run: |
           sudo apt-get update
@@ -72,8 +74,29 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           name="emuneko-${version}-${GITHUB_SHA::7}-${{ matrix.target }}"
-          mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/emuneko" README.md config.example.toml "dist/$name/"
+          mkdir -p "dist/$name/licenses"
+          cp "target/${{ matrix.target }}/release/emuneko" LICENSE README.md config.example.toml "dist/$name/"
+          cp crates/melonds-sys/melonds/LICENSE "dist/$name/licenses/GPL-3.0.txt"
+          cp crates/beetle-psx-sys/beetle-psx/COPYING "dist/$name/licenses/GPL-2.0.txt"
+          cp crates/mgba-sys/mgba/LICENSE "dist/$name/licenses/MPL-2.0.txt"
+          cat > "dist/$name/licenses/SOURCE.txt" <<EOF
+          emuneko ${version} (${GITHUB_SHA})
+
+          emuneko's own code is licensed under the MIT License (see ../LICENSE).
+          This binary statically links GPL-3.0 emulator cores (jgenesis, melonDS,
+          and Beetle PSX) and is distributed under GPL-3.0-only as a whole
+          (see GPL-3.0.txt).
+
+          Corresponding source:
+            https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}
+
+          Upstream cores linked in this build:
+            - tetanes-core (MIT / Apache-2.0): https://github.com/lukexor/tetanes
+            - mGBA (MPL-2.0, see MPL-2.0.txt): https://github.com/mgba-emu/mgba
+            - jgenesis snes-core & genesis-core (GPL-3.0-only, see GPL-3.0.txt): https://github.com/jsgroth/jgenesis
+            - Beetle PSX (GPL-2.0-or-later, see GPL-2.0.txt): https://github.com/libretro/beetle-psx-libretro
+            - melonDS (GPL-3.0-or-later, see GPL-3.0.txt): https://github.com/melonDS-emu/melonDS
+          EOF
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"

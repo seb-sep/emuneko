@@ -2,6 +2,7 @@
 name = "emuneko-core"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 description = "emuneko's emulator cores behind one Core trait, with battery saves and ROM loading; no terminal, audio device or browser code"
 

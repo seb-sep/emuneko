@@ -1018,29 +1018,34 @@ tests (a Flash save boot counter), with their source; see its README.
 
 ## Licenses
 
-GBA emulation uses [mGBA](https://github.com/mgba-emu/mgba) (Copyright ©
-2013–2022 Jeffrey Pfau), licensed under the
-[Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Its unmodified
-source is the git submodule `crates/mgba-sys/mgba` (tag 0.10.5), with its
-`LICENSE` file; binaries built with the `gba` feature contain MPL-2.0 code,
-whose source is available at that link.
+emuneko's own code is licensed under the [MIT License](LICENSE). Default
+release binaries statically link GPL-3.0 emulator cores (`jgenesis`,
+`melonDS`, and `Beetle PSX`), so combined default binaries are distributed
+under the terms of the **GNU General Public License v3.0 (GPL-3.0-only)** as
+a whole.
 
-SNES emulation uses [Snes9x](https://github.com/snes9xgit/snes9x) (copyright
-the Snes9x authors listed in its `LICENSE`), whose license allows using,
-modifying and distributing it free of charge for **non-commercial purposes
-only**, with its license and copyright notice in every copy and derived
-work; commercial use (selling it or software derived from it, bundling it
-with commercial products) needs the copyright holders' permission. That's fine while emuneko is private, but it matters before a
-public release or any commercial use: ship builds without the `snes`
-feature, or get permission. Its unmodified source is the git submodule
-`crates/snes9x-sys/snes9x` (tag 1.63), built with its own libretro frontend
-(`libretro/libretro.cpp`) and `filter/snes_ntsc.c` (LGPL-2.1, by Shay Green).
+Upstream emulator cores:
 
-PlayStation emulation uses
-[Beetle PSX](https://github.com/libretro/beetle-psx-libretro) (a Mednafen
-fork), licensed GPL-2.0, whose unmodified source is the git submodule
-`crates/beetle-psx-sys/beetle-psx`; binaries built with the `ps1` feature
-contain GPL-2.0 code. No BIOS is distributed.
-
-NES emulation uses
-[tetanes-core](https://github.com/lukexor/tetanes) (MIT/Apache-2.0).
+- **NES** — [tetanes-core](https://github.com/lukexor/tetanes), licensed under
+  MIT / Apache-2.0.
+- **GBA** — [mGBA](https://github.com/mgba-emu/mgba) (Copyright © 2013–2022
+  Jeffrey Pfau), licensed under the
+  [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Its
+  unmodified source is the git submodule `crates/mgba-sys/mgba` (tag 0.10.5),
+  with its `LICENSE` file.
+- **SNES & Sega Genesis / Mega Drive** —
+  [jgenesis](https://github.com/jsgroth/jgenesis) (`snes-core` and
+  `genesis-core`, tag `v0.15.1`), licensed under GPL-3.0-only.
+- **PlayStation** —
+  [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) (a Mednafen
+  fork), licensed under GPL-2.0-or-later. Its unmodified source is the git
+  submodule `crates/beetle-psx-sys/beetle-psx`. No BIOS is distributed.
+- **Nintendo DS** — [melonDS](https://github.com/melonDS-emu/melonDS),
+  licensed under GPL-3.0-or-later. Its unmodified source is the git submodule
+  `crates/melonds-sys/melonds`.
+- **Optional legacy SNES backend (`snes9x` feature, off by default)** —
+  [Snes9x](https://github.com/snes9xgit/snes9x) (tag 1.63, git submodule
+  `crates/snes9x-sys/snes9x`, plus `filter/snes_ntsc.c` under LGPL-2.1).
+  Snes9x is licensed for **non-commercial purposes only**, which is
+  incompatible with distributing binaries that also link GPL cores. It is
+  compiled out by default and excluded from release builds.
