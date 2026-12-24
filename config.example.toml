@@ -61,6 +61,15 @@ renderer = "auto"
 #             on the same machine.
 #   "direct"  zlib + base64 inline in the escape codes; works over SSH.
 kitty_transmit = "auto"
+# Only scale by whole-number factors when upscaling.
+integer_scale = false
+
+# NES-specific video settings.
+[nes]
+# Crop 8 lines of overscan from the top and bottom (most TVs hid them).
+crop = true
+# Use tetanes' NTSC composite filter instead of raw palette colors (looks more like a CRT, changes pixels every frame).
+ntsc = false
 
 # Automatic snapshots of library games, named <UTC time>-auto.ens. Only the
 # newest `keep` of them are kept; snapshots taken with the snapshot key are

@@ -13,7 +13,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::bindings::defaults_minus;
-use super::{Binding, Config, Console, GRAPHICS, RULES, SNAPSHOTS, SYNC, commands, section_doc};
+use super::{
+    Binding, Config, Console, GRAPHICS, NES, RULES, SNAPSHOTS, SYNC, commands, section_doc,
+};
 use crate::input::keys::{KEY_NAME_HELP, PhysKey, named_keys};
 use emuneko_core::named::doc_lines;
 
@@ -137,7 +139,23 @@ fn body(cfg: &Config, consoles: &[Console], marks: bool) -> Result<String> {
             Some((v, line)) => (v, from_line(Some(line))),
             None => ((s.default)(), "default".to_owned()),
         };
-        entry(&mut out, s.key, &quote(value), mark(source));
+        let rendered = if s.is_bool {
+            value.to_owned()
+        } else {
+            quote(value)
+        };
+        entry(&mut out, s.key, &rendered, mark(source));
+    }
+
+    out.push('\n');
+    comment(&mut out, &clean(section_doc("nes")));
+    out.push_str("[nes]\n");
+    for k in NES {
+        comment(&mut out, &clean(k.doc));
+        match (k.get)(cfg.nes()) {
+            Some((v, line)) => entry(&mut out, k.key, &v, mark(from_line(Some(line)))),
+            None => entry(&mut out, k.key, k.default, mark("default".into())),
+        }
     }
 
     out.push('\n');
@@ -230,16 +248,29 @@ flags override the file, which overrides the defaults.
     heading(&mut out, "[graphics]");
     paragraph(&mut out, &clean(section_doc("graphics")));
     for s in GRAPHICS {
-        knob(&mut out, s.key, &quote((s.default)()), s.doc);
+        let default = if s.is_bool {
+            (s.default)().to_owned()
+        } else {
+            quote((s.default)())
+        };
+        knob(&mut out, s.key, &default, s.doc);
         let values = (s.values)();
-        let width = values.iter().map(|v| v.0.len()).max().unwrap_or(0) + 4;
-        for (v, doc) in values {
-            for (i, l) in doc_lines(doc).enumerate() {
-                let label = if i == 0 { quote(v) } else { String::new() };
-                writeln!(out, "      {label:width$}{l}").unwrap();
+        if !values.is_empty() {
+            let width = values.iter().map(|v| v.0.len()).max().unwrap_or(0) + 4;
+            for (v, doc) in values {
+                for (i, l) in doc_lines(doc).enumerate() {
+                    let label = if i == 0 { quote(v) } else { String::new() };
+                    writeln!(out, "      {label:width$}{l}").unwrap();
+                }
             }
+            out.push('\n');
         }
-        out.push('\n');
+    }
+
+    heading(&mut out, "[nes]");
+    paragraph(&mut out, &clean(section_doc("nes")));
+    for k in NES {
+        knob(&mut out, k.key, k.default, k.doc);
     }
 
     heading(&mut out, "[snapshots]");

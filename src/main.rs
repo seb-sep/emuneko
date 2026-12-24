@@ -155,88 +155,45 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     save: Option<PathBuf>,
 
-    /// GBA: boot with this BIOS image instead of mGBA's built-in HLE BIOS.
-    #[arg(long, value_name = "PATH")]
-    bios: Option<PathBuf>,
-
     /// Start a multi-disc game on this disc (from 1); `f6` swaps to the next
     /// one while playing.
     #[arg(long, value_name = "N")]
     disc: Option<usize>,
 
-    /// NES: show the full 240 scanlines instead of cropping 8 lines of
-    /// overscan from the top and bottom (most TVs hid them).
-    #[arg(long)]
-    no_crop: bool,
-
-    /// Only scale by whole-number factors when upscaling.
-    #[arg(long)]
-    integer_scale: bool,
-
-    /// NES: use tetanes' NTSC composite filter instead of raw palette colors.
-    /// Looks more like a CRT but changes pixels every frame, which defeats diffing.
-    #[arg(long)]
-    ntsc: bool,
-
-    /// Redraw every cell every frame instead of diffing (for comparison).
-    #[arg(long)]
-    no_diff: bool,
-
     /// Video backend. Overrides `[graphics] renderer` in the config, whose
-    /// default is `auto`. With --dump, `kitty` also reports what kitty
-    /// graphics would send (the config isn't read in --dump mode).
+    /// default is `auto`.
     #[arg(long, value_name = "MODE", value_parser = named::value_parser::<RendererMode>())]
     renderer: Option<RendererMode>,
-
-    /// Kitty graphics: how pixels reach the terminal. Overrides
-    /// `[graphics] kitty_transmit` in the config, whose default is `auto`.
-    #[arg(long, value_name = "MODE", value_parser = named::value_parser::<TransmitMode>())]
-    kitty_transmit: Option<TransmitMode>,
-
-    /// Kitty graphics: pre-upscale frames by this integer factor before
-    /// sending (kitty scales with linear filtering, so this keeps pixels
-    /// sharp). Default: auto (up to 4x with shm, 1x with direct).
-    #[arg(long, value_name = "N")]
-    kitty_upscale: Option<u32>,
-
-    /// Headless: run N frames, print the final frame as ANSI to stdout, print
-    /// bandwidth stats to stderr, and exit. Useful for screenshots/benchmarks.
-    #[arg(long, value_name = "N")]
-    dump: Option<u32>,
-
-    /// Terminal size to assume in --dump mode, as COLSxROWS.
-    #[arg(long, default_value = "128x60", value_name = "COLSxROWS")]
-    dump_size: String,
-
-    /// Scripted input for --dump mode: BUTTON:FROM-TO (frame numbers),
-    /// e.g. `start:90-95`. Can be repeated.
-    #[arg(long = "hold", value_name = "BUTTON:FROM-TO")]
-    holds: Vec<String>,
-
-    /// Disable audio (and audio-driven pacing; frames are paced by a timer).
-    #[arg(long)]
-    mute: bool,
-
-    /// Output volume, 0.0-1.0. 0 keeps audio-driven pacing but plays silence.
-    #[arg(long, default_value_t = 1.0, value_name = "V")]
-    volume: f32,
-
-    /// Audio pacing target: emulate a frame whenever less than this much audio is queued.
-    #[arg(long, default_value_t = audio::DEFAULT_TARGET_MS, value_name = "MS",
-          value_parser = clap::value_parser!(u32).range(20..=250))]
-    audio_buffer_ms: u32,
-
-    /// Headless: also write the --dump run's audio to a 16-bit WAV at 48 kHz.
-    #[arg(long, value_name = "PATH", requires = "dump")]
-    dump_wav: Option<PathBuf>,
-    /// With --dump: also write the final frame (cropped, 1:1) as a PNG.
-    #[arg(long, value_name = "PATH")]
-    dump_png: Option<PathBuf>,
 
     /// Config file (TOML; see `emuneko config guide`). Default:
     /// ~/.emuneko/config.toml if it exists, else the built-in defaults.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
+
+    // ---- hidden dev / benchmark flags ----
+    #[arg(long, hide = true)]
+    no_diff: bool,
+
+    #[arg(long, hide = true, value_name = "MODE", value_parser = named::value_parser::<TransmitMode>())]
+    kitty_transmit: Option<TransmitMode>,
+
+    #[arg(long, hide = true, value_name = "N")]
+    kitty_upscale: Option<u32>,
+
+    #[arg(long, hide = true, value_name = "N")]
+    dump: Option<u32>,
+
+    #[arg(long, hide = true, default_value = "128x60", value_name = "COLSxROWS")]
+    dump_size: String,
+
+    #[arg(long = "hold", hide = true, value_name = "BUTTON:FROM-TO")]
+    holds: Vec<String>,
+
+    #[arg(long, hide = true, value_name = "PATH", requires = "dump")]
+    dump_wav: Option<PathBuf>,
+
+    #[arg(long, hide = true, value_name = "PATH")]
+    dump_png: Option<PathBuf>,
 }
 
 fn main() -> Result<ExitCode> {
@@ -401,15 +358,21 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
         Some(p) => saves::Battery::open(saves::FileStore::new(p))?,
         None => saves::Battery::open(saves::Detached)?,
     };
+    // Config errors print before opening cores or entering the alternate screen.
+    let (config, cfg_path) = if args.dump.is_some() {
+        (config::Config::default(), None)
+    } else {
+        config::Config::load(args.config.as_deref())?
+    };
     // Kept until the game has loaded: Beetle reads the BIOS from it then.
     let system = if rom.console.is_disc() {
-        Some(ps1_system_dir(args.bios.as_deref())?)
+        Some(ps1_system_dir()?)
     } else {
         None
     };
     let opts = core_api::Options {
-        ntsc: args.ntsc,
-        bios: args.bios.clone(),
+        ntsc: config.nes().ntsc(),
+        bios: None,
         system_dir: system.as_ref().map(|s| s.path().to_path_buf()),
     };
     let installed = || {
@@ -417,7 +380,7 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
             .and_then(|l| l.installed_bios())
             .unwrap_or_default()
     };
-    core_api::open(rom, battery, &opts, Start(args, snap)).map_err(|e| match e
+    core_api::open(rom, battery, &opts, Start(args, snap, config, cfg_path)).map_err(|e| match e
         .downcast_ref::<ps1_bios::MissingBios>()
     {
         Some(m) => missing_bios(m.0, &installed()),
@@ -425,23 +388,16 @@ fn play(path: &Path, save: Option<PathBuf>, args: &Args, lib: Option<InLibrary>)
     })
 }
 
-/// The system directory for a PS1 game: the best installed BIOS of each
-/// region, with `--bios FILE` in place of its region's.
-fn ps1_system_dir(over: Option<&Path>) -> Result<ps1_bios::SystemDir> {
+/// The system directory for a PS1 game: the best installed BIOS of each region.
+fn ps1_system_dir() -> Result<ps1_bios::SystemDir> {
     let installed = library::Library::open()?.installed_bios()?;
-    let chosen = over.map(ps1_bios::Installed::read).transpose()?;
-    let mut choices: Vec<(ps1_bios::Region, &Path)> = ps1_bios::best_per_region(&installed)
+    let choices: Vec<(ps1_bios::Region, &Path)> = ps1_bios::best_per_region(&installed)
         .into_iter()
-        .filter(|(r, _)| chosen.as_ref().is_none_or(|c| c.bios.region != *r))
         .map(|(r, i)| (r, i.path.as_path()))
         .collect();
-    if let Some(c) = &chosen {
-        choices.push((c.bios.region, c.path.as_path()));
-    }
     anyhow::ensure!(
         !choices.is_empty(),
-        "PlayStation games need a BIOS, and none is installed: `emuneko load <BIOS file>` \
-         adds one (or pass --bios FILE)"
+        "PlayStation games need a BIOS, and none is installed: `emuneko load <BIOS file>` adds one"
     );
     ps1_bios::SystemDir::create(&choices)
 }
@@ -465,12 +421,12 @@ fn missing_bios(region: ps1_bios::Region, installed: &[ps1_bios::Installed]) -> 
 }
 
 /// [`start`], for whichever core the ROM needs.
-struct Start<'a>(&'a Args, SnapshotCtx);
+struct Start<'a>(&'a Args, SnapshotCtx, config::Config, Option<PathBuf>);
 
 impl core_api::WithCore for Start<'_> {
     type Output = ();
     fn with<C: Core + 'static>(self, mut core: C) -> Result<()> {
-        let Start(args, snap) = self;
+        let Start(args, snap, config, cfg_path) = self;
         let notice = match snap.lib.as_ref().and_then(|l| l.restore.as_ref()) {
             Some(s) => {
                 restore_snapshot(&mut core, &snap, s)?;
@@ -493,7 +449,7 @@ impl core_api::WithCore for Start<'_> {
                 None
             }
         };
-        start(&mut core, args, &snap, notice)
+        start(&mut core, args, &snap, notice, &config, cfg_path.as_deref())
     }
 }
 
@@ -893,6 +849,8 @@ fn start<C: Core>(
     args: &Args,
     snap: &SnapshotCtx,
     notice: Option<String>,
+    config: &config::Config,
+    cfg_path: Option<&Path>,
 ) -> Result<()> {
     match args.dump {
         Some(n) => {
@@ -901,16 +859,16 @@ fn start<C: Core>(
             }
             dump(core, args, n)
         }
-        None => run(core, args, snap, notice),
+        None => run(core, args, snap, notice, config, cfg_path),
     }
 }
 
-/// The part of a frame to show, honoring `--no-crop`.
-fn shown<'a>(frame: Frame<'a>, spec: &VideoSpec, args: &Args) -> Frame<'a> {
-    if args.no_crop {
-        frame
-    } else {
+/// The part of a frame to show, honoring `[nes] crop`.
+fn shown<'a>(frame: Frame<'a>, spec: &VideoSpec, crop: bool) -> Frame<'a> {
+    if crop {
         spec.crop(frame)
+    } else {
+        frame
     }
 }
 
@@ -941,7 +899,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
     let spec = core.video();
     core.set_audio(args.dump_wav.is_some().then_some(DUMP_RATE));
 
-    let mut hb = HalfBlock::new(args.integer_scale);
+    let mut hb = HalfBlock::new(false);
     hb.set_area(cols, rows);
     hb.set_square_pixels(spec.square_pixels);
 
@@ -955,7 +913,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
     // `--renderer kitty` in dump mode: also measure what the kitty renderer
     // would send in direct mode (the dump itself stays half-block ANSI).
     let mut kitty = (args.renderer == Some(RendererMode::Kitty))
-        .then(|| KittyGfx::offline(args.integer_scale, args.kitty_upscale, (8, 16)));
+        .then(|| KittyGfx::offline(false, args.kitty_upscale, (8, 16)));
     if let Some(k) = &mut kitty {
         k.set_area(cols, rows);
         k.set_square_pixels(spec.square_pixels);
@@ -974,7 +932,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
         if let (Some(w), Some(a)) = (&mut wav, out.audio) {
             w.push(&wav_rate.process(a));
         }
-        let src = shown(out.video, &spec, args);
+        let src = shown(out.video, &spec, true);
         let t = Instant::now();
         let s = hb.render(&src, args.no_diff).stats;
         render_time += t.elapsed();
@@ -987,7 +945,7 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
             k_sent += u32::from(k.last_sent());
         }
         // Measure what a full redraw would have cost without disturbing diff state.
-        let mut hb_full = HalfBlock::new(args.integer_scale);
+        let mut hb_full = HalfBlock::new(false);
         hb_full.set_area(cols, rows);
         hb_full.set_square_pixels(spec.square_pixels);
         full_total += hb_full.render(&src, true).stats.bytes;
@@ -995,8 +953,8 @@ fn dump<C: Core>(core: &mut C, args: &Args, frames: u32) -> Result<()> {
 
     let status = core_api::status_line(&*core);
     // Final frame as a full redraw so the dump is a standalone picture.
-    let src = shown(core.frame(), &spec, args);
-    let mut hb_out = HalfBlock::new(args.integer_scale);
+    let src = shown(core.frame(), &spec, true);
+    let mut hb_out = HalfBlock::new(false);
     hb_out.set_area(cols, rows);
     hb_out.set_square_pixels(spec.square_pixels);
     let picture = hb_out.render(&src, true).bytes.to_vec();
@@ -1242,11 +1200,11 @@ fn run<C: Core>(
     args: &Args,
     snap: &SnapshotCtx,
     notice: Option<String>,
+    config: &config::Config,
+    path: Option<&Path>,
 ) -> Result<()> {
-    // Config errors print before the alternate screen, like audio errors.
-    let (config, path) = config::Config::load(args.config.as_deref())?;
     let _signals = term::QuitSignals::install();
-    let played = match play_loop(core, args, snap, notice, &config, path.as_deref()) {
+    let played = match play_loop(core, args, snap, notice, config, path) {
         // Writing to a closed terminal fails; that's still a quit.
         Err(_) if term::quit_signal() => Ok(()),
         r => r,
@@ -1280,15 +1238,11 @@ fn play_loop<C: Core>(
     // Open audio before entering the alternate screen so errors stay visible.
     let spec = core.video();
     let fps = spec.frame_rate;
-    let mut pacer = if args.mute {
-        Pacer::new(None, "muted", fps, args.audio_buffer_ms)
-    } else {
-        match Audio::open(args.volume.clamp(0.0, 1.0)) {
-            Ok(a) => Pacer::new(Some(a), "", fps, args.audio_buffer_ms),
-            Err(e) => {
-                eprintln!("audio disabled: {e:#}");
-                Pacer::new(None, "no audio", fps, args.audio_buffer_ms)
-            }
+    let mut pacer = match Audio::open(1.0) {
+        Ok(a) => Pacer::new(Some(a), "", fps, audio::DEFAULT_TARGET_MS),
+        Err(e) => {
+            eprintln!("audio disabled: {e:#}");
+            Pacer::new(None, "no audio", fps, audio::DEFAULT_TARGET_MS)
         }
     };
     core.set_audio(pacer.sample_rate());
@@ -1304,14 +1258,16 @@ fn play_loop<C: Core>(
         }));
     });
 
+    let integer_scale = config.integer_scale();
+    let crop = config.nes().crop();
     let mut hb: Box<dyn Renderer> = match session.gfx {
         Some((t, cell_px)) => Box::new(KittyGfx::new(
             t,
-            args.integer_scale,
+            integer_scale,
             args.kitty_upscale,
             cell_px,
         )),
-        None => Box::new(HalfBlock::new(args.integer_scale)),
+        None => Box::new(HalfBlock::new(integer_scale)),
     };
     hb.set_square_pixels(spec.square_pixels);
     let cell_px = term::cell_px().or_else(|| session.cell_px.map(|(w, h)| (w as f64, h as f64)));
@@ -1534,7 +1490,7 @@ fn play_loop<C: Core>(
         let behind = pacer.behind();
         if !behind {
             let core_status = show_stats.then(|| core_api::status_line(&*core)).flatten();
-            let src = shown(core.frame(), &spec, args);
+            let src = shown(core.frame(), &spec, crop);
             let t = Instant::now();
             let r = hb.render(&src, args.no_diff);
             win_render += t.elapsed();

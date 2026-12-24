@@ -65,6 +65,11 @@ const GRAPHICS_DOC: &str = "\
 Video output. The matching command-line flags override these.
 ";
 
+/// `[nes]`'s doc.
+const NES_DOC: &str = "\
+NES-specific video settings.
+";
+
 /// `[snapshots]`'s doc.
 const SNAPSHOTS_DOC: &str = "\
 Automatic snapshots of library games, named <UTC time>-auto.ens. Only the
@@ -90,6 +95,7 @@ used, but all of them are checked.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("commands", Command::DOC),
     ("graphics", GRAPHICS_DOC),
+    ("nes", NES_DOC),
     ("snapshots", SNAPSHOTS_DOC),
     ("sync", SYNC_DOC),
     ("bind", BIND_DOC),
@@ -112,8 +118,27 @@ pub struct Config {
     /// `[bind.<console>]` section names, each with its line.
     consoles: Vec<(String, usize)>,
     graphics: Graphics,
+    nes: Nes,
     snapshots: Snapshots,
     sync: Sync,
+}
+
+/// `[nes]`: each value the file sets, with its line.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Nes {
+    pub crop: Option<(bool, usize)>,
+    pub ntsc: Option<(bool, usize)>,
+}
+
+impl Nes {
+    /// Crop 8 lines of overscan from top and bottom (default: `true`).
+    pub fn crop(&self) -> bool {
+        self.crop.map_or(true, |v| v.0)
+    }
+    /// Use tetanes' NTSC composite filter instead of raw palette colors (default: `false`).
+    pub fn ntsc(&self) -> bool {
+        self.ntsc.is_some_and(|v| v.0)
+    }
 }
 
 /// `[snapshots]`: each value the file sets, with its line.
@@ -137,6 +162,7 @@ impl Snapshots {
 pub struct Graphics {
     pub renderer: Option<(RendererMode, usize)>,
     pub kitty_transmit: Option<(TransmitMode, usize)>,
+    pub integer_scale: Option<(bool, usize)>,
 }
 
 /// `[sync]`: each value the file sets, with its line.
@@ -184,9 +210,17 @@ pub fn r2_account(endpoint: &str) -> Option<String> {
 struct Raw {
     commands: BTreeMap<Spanned<Command>, Keys>,
     graphics: RawGraphics,
+    nes: RawNes,
     snapshots: RawSnapshots,
     sync: RawSync,
     bind: BTreeMap<Spanned<String>, IgnoredAny>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawNes {
+    crop: Option<Spanned<bool>>,
+    ntsc: Option<Spanned<bool>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -214,6 +248,7 @@ struct RawSync {
 struct RawGraphics {
     renderer: Option<Spanned<RendererMode>>,
     kitty_transmit: Option<Spanned<TransmitMode>>,
+    integer_scale: Option<Spanned<bool>>,
 }
 
 /// One `[graphics]` key: its name, its value type's docs and default, and
@@ -222,11 +257,12 @@ pub struct Setting {
     pub key: &'static str,
     /// The value type's doc comment.
     pub doc: &'static str,
-    /// Every value with its doc comment.
+    /// Every value with its doc comment (empty for booleans).
     pub values: fn() -> Vec<(&'static str, &'static str)>,
     pub default: fn() -> &'static str,
     /// The file's value and its line, if set.
     pub get: fn(&Graphics) -> Option<(&'static str, usize)>,
+    pub is_bool: bool,
 }
 
 impl Setting {
@@ -246,6 +282,28 @@ impl Setting {
             values: values::<T>,
             default: default::<T>,
             get,
+            is_bool: false,
+        }
+    }
+
+    const fn flag(
+        key: &'static str,
+        doc: &'static str,
+        get: fn(&Graphics) -> Option<(&'static str, usize)>,
+    ) -> Setting {
+        fn empty() -> Vec<(&'static str, &'static str)> {
+            Vec::new()
+        }
+        fn default_false() -> &'static str {
+            "false"
+        }
+        Setting {
+            key,
+            doc,
+            values: empty,
+            default: default_false,
+            get,
+            is_bool: true,
         }
     }
 }
@@ -254,10 +312,43 @@ fn named<T: Named>(v: Option<(T, usize)>) -> Option<(&'static str, usize)> {
     v.map(|(v, line)| (v.name(), line))
 }
 
+fn bool_str(v: Option<(bool, usize)>) -> Option<(&'static str, usize)> {
+    v.map(|(v, line)| (if v { "true" } else { "false" }, line))
+}
+
 /// Every `[graphics]` key, in file order.
 pub const GRAPHICS: &[Setting] = &[
     Setting::of::<RendererMode>("renderer", |g| named(g.renderer)),
     Setting::of::<TransmitMode>("kitty_transmit", |g| named(g.kitty_transmit)),
+    Setting::flag(
+        "integer_scale",
+        "Only scale by whole-number factors when upscaling.",
+        |g| bool_str(g.integer_scale),
+    ),
+];
+
+/// One `[nes]` key, with its default as TOML.
+pub struct NesKey {
+    pub key: &'static str,
+    pub doc: &'static str,
+    pub default: &'static str,
+    pub get: fn(&Nes) -> Option<(String, usize)>,
+}
+
+/// Every `[nes]` key, in file order.
+pub const NES: &[NesKey] = &[
+    NesKey {
+        key: "crop",
+        doc: "Crop 8 lines of overscan from the top and bottom (most TVs hid them).",
+        default: "true",
+        get: |n| toml_get(n.crop),
+    },
+    NesKey {
+        key: "ntsc",
+        doc: "Use tetanes' NTSC composite filter instead of raw palette colors (looks more like a CRT, changes pixels every frame).",
+        default: "false",
+        get: |n| toml_get(n.ntsc),
+    },
 ];
 
 /// One `[snapshots]` key, with its default as TOML.
@@ -503,6 +594,7 @@ impl Config {
             .collect();
         consoles.sort_by_key(|c| c.1);
         let g = raw.graphics;
+        let n = raw.nes;
         let sn = raw.snapshots;
         let s = raw.sync;
         Ok(Config {
@@ -512,6 +604,11 @@ impl Config {
             graphics: Graphics {
                 renderer: g.renderer.map(|s| at(text, s)),
                 kitty_transmit: g.kitty_transmit.map(|s| at(text, s)),
+                integer_scale: g.integer_scale.map(|s| at(text, s)),
+            },
+            nes: Nes {
+                crop: n.crop.map(|v| at(text, v)),
+                ntsc: n.ntsc.map(|v| at(text, v)),
             },
             snapshots: Snapshots {
                 on_quit: sn.on_quit.map(|v| at(text, v)),
@@ -537,6 +634,16 @@ impl Config {
     /// `[graphics] renderer`, if set.
     pub fn renderer(&self) -> Option<RendererMode> {
         self.graphics.renderer.map(|(v, _)| v)
+    }
+
+    /// `[graphics] integer_scale` (default: `false`).
+    pub fn integer_scale(&self) -> bool {
+        self.graphics.integer_scale.is_some_and(|(v, _)| v)
+    }
+
+    /// `[nes]`, as the file has it.
+    pub fn nes(&self) -> &Nes {
+        &self.nes
     }
 
     /// `[snapshots]`, as the file has it.
@@ -916,15 +1023,31 @@ mod tests {
             let cfg = Config::parse(&format!("[sync]\n{} = \"x\"\n", k.key)).unwrap();
             assert_eq!((k.get)(cfg.sync()), Some(("x", 2)));
         }
+        let keys: Vec<&str> = NES.iter().map(|k| k.key).collect();
+        assert_eq!(serde_fields::<RawNes>(), keys);
+        for k in NES {
+            assert!(!k.doc.trim().is_empty(), "nes.{}", k.key);
+            for v in ["true", "false"] {
+                let cfg = Config::parse(&format!("[nes]\n{} = {v}\n", k.key)).unwrap();
+                assert_eq!((k.get)(cfg.nes()), Some((v.to_owned(), 2)));
+            }
+        }
         for s in GRAPHICS {
             assert!(!s.doc.trim().is_empty(), "graphics.{}", s.key);
-            let values = (s.values)();
-            assert!(values.iter().any(|v| v.0 == (s.default)()), "{}", s.key);
-            for (v, doc) in values {
-                assert!(!doc.trim().is_empty(), "graphics.{} = {v:?}", s.key);
-                // Each value parses under its key and reads back as itself.
-                let cfg = Config::parse(&format!("[graphics]\n{} = \"{v}\"\n", s.key)).unwrap();
-                assert_eq!((s.get)(cfg.graphics()), Some((v, 2)));
+            if s.is_bool {
+                for v in ["true", "false"] {
+                    let cfg = Config::parse(&format!("[graphics]\n{} = {v}\n", s.key)).unwrap();
+                    assert_eq!((s.get)(cfg.graphics()), Some((v, 2)));
+                }
+            } else {
+                let values = (s.values)();
+                assert!(values.iter().any(|v| v.0 == (s.default)()), "{}", s.key);
+                for (v, doc) in values {
+                    assert!(!doc.trim().is_empty(), "graphics.{} = {v:?}", s.key);
+                    // Each value parses under its key and reads back as itself.
+                    let cfg = Config::parse(&format!("[graphics]\n{} = \"{v}\"\n", s.key)).unwrap();
+                    assert_eq!((s.get)(cfg.graphics()), Some((v, 2)));
+                }
             }
         }
         for c in commands() {
