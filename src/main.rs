@@ -55,7 +55,7 @@ const DUMP_RATE: u32 = 48_000;
     after_help = "`emuneko` on its own opens the launcher: the library's games by console, \
                   and their snapshots, to pick with the arrow keys (or j/k) and Enter.\n\n\
                   `emuneko ROM` plays a file detached: nothing is added to the library and \
-                  no save is read or written (unless --save is given). `emuneko load ROM` adds \
+                  no save is read or written. `emuneko load ROM` adds \
                   it to ~/.emuneko/roms, then `emuneko play NAME` plays it with its save.\n\n\
                   Run `emuneko config guide` for every config setting. To run a ROM file \
                   literally named like a subcommand (`config`, `load`, `play`, `list`, `ls`, `sync`), \
@@ -147,12 +147,6 @@ enum Sub {
 
 #[derive(clap::Args, Debug)]
 struct Args {
-    /// Battery save file to use. Default: none when playing a ROM file
-    /// (detached), the game's own .sav with `play`. Only written if the
-    /// game saves.
-    #[arg(long, value_name = "PATH")]
-    save: Option<PathBuf>,
-
     /// Start a multi-disc game on this disc (from 1); `f6` swaps to the next
     /// one while playing.
     #[arg(long, value_name = "N")]
@@ -198,9 +192,7 @@ fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         None => match cli.rom.as_deref() {
-            Some(rom) => {
-                play(rom, cli.args.save.clone(), &cli.args, None, None).map(|()| ExitCode::SUCCESS)
-            }
+            Some(rom) => play(rom, None, &cli.args, None, None).map(|()| ExitCode::SUCCESS),
             None => launch(&cli.args),
         },
         Some(Sub::Play {
@@ -212,13 +204,18 @@ fn main() -> Result<ExitCode> {
             let (name, snapshot) = play_target(name, snapshot)?;
             let game = library::Library::open()?.lookup(&name, console)?;
             let restore = snapshot.map(|w| game.find_snapshot(&w)).transpose()?;
-            let save = args.save.clone().unwrap_or_else(|| game.save());
             let lib = InLibrary {
                 snapshots: game.snapshot_dir(),
                 restore,
             };
-            play(&game.rom, Some(save), &args, Some(lib), Some(game.console))
-                .map(|()| ExitCode::SUCCESS)
+            play(
+                &game.rom,
+                Some(game.save()),
+                &args,
+                Some(lib),
+                Some(game.console),
+            )
+            .map(|()| ExitCode::SUCCESS)
         }
         Some(Sub::Load {
             roms,
@@ -284,14 +281,13 @@ fn launch(args: &Args) -> Result<ExitCode> {
             launcher::Action::Play(pick) => pick,
         };
         let name = pick.game.name.clone();
-        let save = args.save.clone().unwrap_or_else(|| pick.game.save());
         let in_lib = InLibrary {
             snapshots: pick.game.snapshot_dir(),
             restore: pick.snapshot,
         };
         let message = play(
             &pick.game.rom,
-            Some(save),
+            Some(pick.game.save()),
             args,
             Some(in_lib),
             Some(pick.game.console),
