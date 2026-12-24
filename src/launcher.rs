@@ -74,6 +74,8 @@ pub enum Key {
     Open,
     /// h / Left: close, or go up to the parent.
     Close,
+    /// d: delete the game or snapshot at the cursor (with confirmation).
+    Delete,
     Quit,
 }
 
@@ -104,6 +106,7 @@ impl Key {
             PhysKey::Enter | PhysKey::KpEnter => Key::Enter,
             PhysKey::Right | PhysKey::Char('l') => Key::Open,
             PhysKey::Left | PhysKey::Char('h') => Key::Close,
+            PhysKey::Char('d') => Key::Delete,
             PhysKey::Escape | PhysKey::Char('q') => Key::Quit,
             _ => return None,
         })
@@ -123,6 +126,22 @@ pub enum Outcome {
     Quit,
 }
 
+/// A game or snapshot awaiting delete confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeleteTarget {
+    Game { name: String, dir: PathBuf },
+    Snapshot { stamp: String, path: PathBuf },
+}
+
+impl DeleteTarget {
+    fn label(&self) -> &str {
+        match self {
+            DeleteTarget::Game { name, .. } => name,
+            DeleteTarget::Snapshot { stamp, .. } => stamp,
+        }
+    }
+}
+
 /// The library as the launcher shows it.
 #[derive(Debug, Clone)]
 pub struct Tree {
@@ -132,6 +151,8 @@ pub struct Tree {
     top: usize,
     /// Rows the list had on screen last time it was drawn.
     page: usize,
+    /// Pending `d` delete confirmation, shown in bold red on the footer.
+    confirm: Option<DeleteTarget>,
     /// A line for the bottom of the screen (why the last game didn't start).
     pub message: Option<String>,
 }
@@ -180,6 +201,7 @@ impl Tree {
             cursor: 0,
             top: prev.map_or(0, |p| p.top),
             page: prev.map_or(20, |p| p.page),
+            confirm: None,
             message: None,
         };
         if let Some(want) = prev.and_then(|p| p.ident(p.cursor)) {
@@ -296,8 +318,78 @@ impl Tree {
         }
     }
 
+    pub fn confirming(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    /// Handle a key while the delete confirmation prompt is open.
+    /// `y` / `Y` deletes the target; Ctrl+C quits; bare modifiers are ignored;
+    /// any other key cancels.
+    pub fn confirm_key(&mut self, ev: &KeyEvent) -> Outcome {
+        if ev.key == PhysKey::Char('c') && ev.mods.contains(Mods::CTRL) {
+            self.confirm = None;
+            return Outcome::Quit;
+        }
+        if matches!(
+            ev.key,
+            PhysKey::LeftShift
+                | PhysKey::RightShift
+                | PhysKey::LeftCtrl
+                | PhysKey::RightCtrl
+                | PhysKey::LeftAlt
+                | PhysKey::RightAlt
+                | PhysKey::LeftSuper
+                | PhysKey::RightSuper
+                | PhysKey::CapsLock
+        ) {
+            return Outcome::Stay;
+        }
+        let Some(target) = self.confirm.take() else {
+            return Outcome::Stay;
+        };
+        if ev.key == PhysKey::Char('y') && !ev.mods.contains(Mods::CTRL) {
+            self.delete_target(target);
+        }
+        Outcome::Stay
+    }
+
+    fn delete_target(&mut self, target: DeleteTarget) {
+        match target {
+            DeleteTarget::Snapshot { stamp, path } => {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    self.message = Some(format!("can't delete {stamp}: {e}"));
+                    return;
+                }
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+                for c in &mut self.consoles {
+                    for g in &mut c.games {
+                        g.snapshots.retain(|s| s.path != path);
+                        if g.snapshots.is_empty() {
+                            g.open = false;
+                        }
+                    }
+                }
+                self.clamp();
+            }
+            DeleteTarget::Game { name, dir } => {
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    self.message = Some(format!("can't delete {name}: {e}"));
+                    return;
+                }
+                for c in &mut self.consoles {
+                    c.games.retain(|g| g.game.dir != dir);
+                }
+                self.consoles.retain(|c| !c.games.is_empty());
+                self.clamp();
+            }
+        }
+    }
+
     pub fn press(&mut self, key: Key) -> Outcome {
         self.message = None;
+        self.confirm = None;
         let page = self.page.max(1) as isize;
         match key {
             Key::Up => self.step(-1),
@@ -314,6 +406,25 @@ impl Tree {
                 if !self.set_open(false) {
                     self.up_to_parent();
                 }
+            }
+            Key::Delete => {
+                self.confirm = match self.rows().get(self.cursor) {
+                    Some(&Row::Game(c, g)) => {
+                        let game = &self.consoles[c].games[g].game;
+                        Some(DeleteTarget::Game {
+                            name: game.name.clone(),
+                            dir: game.dir.clone(),
+                        })
+                    }
+                    Some(&Row::Snapshot(c, g, s)) => {
+                        let snap = &self.consoles[c].games[g].snapshots[s];
+                        Some(DeleteTarget::Snapshot {
+                            stamp: snap.stamp.clone(),
+                            path: snap.path.clone(),
+                        })
+                    }
+                    Some(&Row::Console(_)) | None => None,
+                };
             }
             Key::Enter => match self.rows().get(self.cursor) {
                 Some(&Row::Console(c)) => {
@@ -402,9 +513,16 @@ impl Tree {
         }
         let foot = rows.saturating_sub(1).max(HEAD);
         line(foot.saturating_sub(1), "", "");
-        match &self.message {
-            Some(m) => line(foot, &format!(" {}", m.replace('\n', " ")), ERROR),
-            None => line(foot, &self.hint(&list), DIM),
+        if let Some(target) = &self.confirm {
+            line(
+                foot,
+                &format!(" are you sure you want to delete {}? [y/N]", target.label()),
+                BOLD_RED,
+            );
+        } else if let Some(m) = &self.message {
+            line(foot, &format!(" {}", m.replace('\n', " ")), ERROR);
+        } else {
+            line(foot, &self.hint(&list), DIM);
         }
         out
     }
@@ -467,12 +585,12 @@ impl Tree {
             Some(Row::Game(c, g)) => {
                 let n = &self.consoles[*c].games[*g];
                 match (n.snapshots.is_empty(), n.open) {
-                    (true, _) => "enter play",
-                    (false, false) => "enter play · l snapshots",
-                    (false, true) => "enter play · h hide snapshots",
+                    (true, _) => "enter play · d delete",
+                    (false, false) => "enter play · l snapshots · d delete",
+                    (false, true) => "enter play · h hide snapshots · d delete",
                 }
             }
-            Some(Row::Snapshot(..)) => "enter play from this snapshot",
+            Some(Row::Snapshot(..)) => "enter play from this snapshot · d delete",
             None => "",
         };
         format!(" {what} · j/k ↑/↓ move · h/l ←/→ close/open · q quit")
@@ -483,6 +601,7 @@ const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const CURSOR: &str = "\x1b[7m";
 const ERROR: &str = "\x1b[31m";
+const BOLD_RED: &str = "\x1b[1;31m";
 
 /// Held this long, a movement key starts repeating, this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(300);
@@ -534,6 +653,14 @@ pub fn pick(session: &mut crate::Session, tree: &mut Tree, root: &str) -> Result
             if k.edge == Edge::Up {
                 if held.is_some_and(|(p, _, _)| p == k.key) {
                     held = None;
+                }
+                continue;
+            }
+            if tree.confirming() {
+                held = None;
+                dirty = true;
+                if matches!(tree.confirm_key(k), Outcome::Quit) {
+                    return Ok(None);
                 }
                 continue;
             }
@@ -730,6 +857,74 @@ mod tests {
             Some(Key::Quit)
         );
         assert_eq!(Key::of(&ev(PhysKey::Enter, Mods::NONE)), Some(Key::Enter));
+        assert_eq!(
+            Key::of(&ev(PhysKey::Char('d'), Mods::NONE)),
+            Some(Key::Delete)
+        );
+        assert_eq!(
+            Key::of(&ev(PhysKey::Char('d'), Mods::CTRL)),
+            Some(Key::PageDown)
+        );
         assert_eq!(Key::of(&ev(PhysKey::Char('x'), Mods::NONE)), None);
+    }
+
+    #[test]
+    fn delete_snapshot_and_game_with_confirmation() {
+        let ev = |key, mods| KeyEvent {
+            key,
+            edge: Edge::Down,
+            mods,
+        };
+        let lib = library("delete");
+        let mut t = Tree::read(&lib, None, None).unwrap();
+
+        // Pressing d on a console header does nothing.
+        t.press(Key::Top);
+        t.press(Key::Delete);
+        assert!(!t.confirming());
+
+        // Move to Mega Man X, open snapshots, select newest snapshot.
+        t.press(Key::Down); // Minish Cap
+        t.press(Key::Down); // SNES
+        t.press(Key::Down); // Mega Man X
+        t.press(Key::Open);
+        t.press(Key::Down); // 2026-11-08T04-45-35Z
+        let snap_dir = lib.lookup("mega man x", None).unwrap().snapshot_dir();
+
+        // d opens a bold red confirmation prompt; Enter defaults to No.
+        t.press(Key::Delete);
+        assert!(t.confirming());
+        let screen = t.draw(100, 12, "~/.emuneko/roms");
+        assert!(screen.contains("\x1b[1;31m are you sure you want to delete 2026-11-08T04-45-35Z? [y/N]"));
+        t.confirm_key(&ev(PhysKey::Enter, Mods::NONE));
+        assert!(!t.confirming());
+        assert_eq!(names(&t)[4..6], ["2026-11-08T04-45-35Z", "2026-11-07T10-00-00Z"]);
+
+        // d then y deletes the snapshot file and removes it from the tree.
+        t.press(Key::Delete);
+        t.confirm_key(&ev(PhysKey::Char('y'), Mods::NONE));
+        assert!(!t.confirming());
+        assert_eq!(names(&t)[4], "2026-11-07T10-00-00Z");
+        assert!(!snap_dir.join("2026-11-08T04-45-35Z.ens").exists());
+
+        // Deleting the last snapshot closes the game's snapshot list and prunes snapshots/.
+        t.press(Key::Delete);
+        t.confirm_key(&ev(PhysKey::Char('y'), Mods::SHIFT));
+        assert!(!snap_dir.exists());
+        assert_eq!(
+            names(&t),
+            ["▾ GBA", "Minish Cap", "▾ SNES", "Mega Man X", "Super Mario World"]
+        );
+
+        // Delete the only GBA game: removes its folder and the emptied GBA header.
+        t.press(Key::Top);
+        t.press(Key::Down); // Minish Cap
+        let gba_dir = lib.lookup("minish cap", None).unwrap().dir;
+        t.press(Key::Delete);
+        let screen = t.draw(100, 12, "~/.emuneko/roms");
+        assert!(screen.contains("\x1b[1;31m are you sure you want to delete Minish Cap? [y/N]"));
+        t.confirm_key(&ev(PhysKey::Char('y'), Mods::NONE));
+        assert!(!gba_dir.exists());
+        assert_eq!(names(&t), ["▾ SNES", "Mega Man X", "Super Mario World"]);
     }
 }
