@@ -1,17 +1,22 @@
-//! The SNES: its button enum and (with the `snes` feature) the Snes9x core.
-//! Nothing outside [`snes9x`] knows about Snes9x or libretro.
+//! The SNES: its button enum, the default jgenesis `snes-core` backend
+//! (`snes` feature), and the opt-in Snes9x libretro backend (`snes9x` feature,
+//! compiled out by default due to Snes9x's non-commercial license).
 //!
-//! The button enum is always compiled, so `[bind.snes]` stays valid config
+//! The button enum is always compiled, so `[snes.bind]` stays valid config
 //! in builds without SNES support (and in the browser app, which has none).
 
 use crate::named::named_enum;
 use crate::pad::PadButton;
 
 #[cfg(feature = "snes")]
+pub use jgenesis::SnesCore;
+#[cfg(all(feature = "snes9x", not(feature = "snes")))]
 pub use snes9x::SnesCore;
 
 #[cfg(feature = "snes")]
-mod snes9x;
+mod jgenesis;
+#[cfg(feature = "snes9x")]
+pub mod snes9x;
 
 named_enum! {
     /// Super Nintendo controller (player 1).

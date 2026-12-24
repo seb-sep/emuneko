@@ -14,6 +14,8 @@ serde_json = "1.0.154"
 tetanes-core = { version = "0.17", optional = true }
 genesis-core = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
 genesis-config = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
+snes-core = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
+snes-config = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
 jgenesis-common = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.15.1", optional = true }
 bincode = { version = "2", optional = true }
 mgba-sys = { path = "../mgba-sys", optional = true }
@@ -36,10 +38,13 @@ nes = ["dep:tetanes-core"]
 # Game Boy Advance via mGBA, built from source (see crates/mgba-sys). The
 # button enum is always there, so frontends can name GBA buttons without it.
 gba = ["dep:mgba-sys"]
-# The SNES via Snes9x's libretro core, built from source (see
-# crates/snes9x-sys); native only, and non-commercial use only (Snes9x's
-# license). The button enum is always there.
-snes = ["dep:snes9x-sys", "libretro"]
+# The SNES via jgenesis's pure-Rust snes-core (GPL-3.0-only). The button enum
+# is always there.
+snes = ["dep:snes-core", "dep:snes-config", "dep:jgenesis-common", "dep:bincode"]
+# Optional legacy SNES backend via Snes9x's libretro core (see
+# crates/snes9x-sys); native only, compiled out by default because Snes9x's
+# non-commercial license is incompatible with distributing alongside GPL cores.
+snes9x = ["dep:snes9x-sys", "libretro"]
 # The generic libretro frontend (cores/libretro), for the libretro cores:
 # snes, and later the PS1.
 libretro = ["dep:libretro-sys"]

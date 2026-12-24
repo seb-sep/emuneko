@@ -33,10 +33,12 @@ nes = ["emuneko-core/nes"]
 # Game Boy Advance support via mGBA, built from source (needs cmake, a C
 # compiler and libclang; see README).
 gba = ["emuneko-core/gba"]
-# Super Nintendo support via Snes9x's libretro core, built from source
-# (needs a C++17 compiler and libclang; see README). Snes9x is licensed for
-# non-commercial use only.
+# Super Nintendo support via jgenesis's pure-Rust snes-core (GPL-3.0-only).
 snes = ["emuneko-core/snes"]
+# Optional legacy SNES backend via Snes9x's libretro core, built from source
+# (needs a C++17 compiler and libclang; off by default because Snes9x's
+# non-commercial license is incompatible with distributing alongside GPL cores).
+snes9x = ["emuneko-core/snes9x"]
 # PlayStation support via Beetle PSX's libretro core, built from source
 # (needs a C compiler and libclang). Needs a PS1 BIOS you provide.
 ps1 = ["emuneko-core/ps1"]

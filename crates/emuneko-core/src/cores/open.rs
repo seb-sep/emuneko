@@ -82,7 +82,7 @@ fn gba<F: WithCore>(rom: Rom, battery: Battery, opts: &Options, f: F) -> Result<
     f.with(core)
 }
 
-#[cfg(feature = "snes")]
+#[cfg(any(feature = "snes", feature = "snes9x"))]
 fn snes<F: WithCore>(rom: Rom, battery: Battery, _: &Options, f: F) -> Result<F::Output> {
     let name = rom.name;
     let core = super::snes::SnesCore::load(rom.data, battery)
@@ -129,7 +129,7 @@ fn gba<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output
     left_out(&rom, "gba")
 }
 
-#[cfg(not(feature = "snes"))]
+#[cfg(not(any(feature = "snes", feature = "snes9x")))]
 fn snes<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Output> {
     left_out(&rom, "snes")
 }
@@ -152,7 +152,7 @@ fn genesis<F: WithCore>(rom: Rom, _: Battery, _: &Options, _: F) -> Result<F::Ou
 #[cfg(not(all(
     feature = "nes",
     feature = "gba",
-    feature = "snes",
+    any(feature = "snes", feature = "snes9x"),
     feature = "ps1",
     feature = "nds",
     feature = "genesis"
@@ -177,7 +177,7 @@ pub fn supported(console: Console) -> bool {
     match console {
         Console::Nes => cfg!(feature = "nes"),
         Console::Gba => cfg!(feature = "gba"),
-        Console::Snes => cfg!(feature = "snes"),
+        Console::Snes => cfg!(any(feature = "snes", feature = "snes9x")),
         Console::Ps1 => cfg!(feature = "ps1"),
         Console::Nds => cfg!(feature = "nds"),
         Console::Genesis => cfg!(feature = "genesis"),
@@ -274,7 +274,7 @@ mod tests {
         assert!(e.contains("built without GBA support"), "{e}");
     }
 
-    #[cfg(not(feature = "snes"))]
+    #[cfg(not(any(feature = "snes", feature = "snes9x")))]
     #[test]
     fn left_out_snes() {
         let e = open(
