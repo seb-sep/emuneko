@@ -173,5 +173,9 @@ fn main() {
     if arch == "x86_64" || arch == "x86" {
         core = core.define("ARCH_X86", "1");
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        // glibc hides CPU_SETSIZE in <sched.h> (used by rthreads.c) without _GNU_SOURCE.
+        core = core.define("_GNU_SOURCE", "1");
+    }
     core.build();
 }
