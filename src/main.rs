@@ -9,6 +9,7 @@ mod library;
 mod named;
 mod sync;
 mod term;
+mod update;
 
 #[cfg(not(any(
     feature = "nes",
@@ -58,7 +59,7 @@ const DUMP_RATE: u32 = 48_000;
                   no save is read or written. `emuneko load ROM` adds \
                   it to ~/.emuneko/roms, then `emuneko play NAME` plays it with its save.\n\n\
                   Run `emuneko config guide` for every config setting. To run a ROM file \
-                  literally named like a subcommand (`config`, `load`, `play`, `list`, `ls`, `sync`), \
+                  literally named like a subcommand (`config`, `load`, `play`, `list`, `ls`, `sync`, `update`), \
                   use `emuneko ./NAME`.",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
@@ -143,6 +144,8 @@ enum Sub {
     /// Validate, show, explain, create or edit the config file
     /// (~/.emuneko/config.toml).
     Config(cli::ConfigCmd),
+    /// Update emuneko in place from GitHub Releases.
+    Update(update::UpdateCmd),
 }
 
 #[derive(clap::Args, Debug)]
@@ -225,6 +228,7 @@ fn main() -> Result<ExitCode> {
         Some(Sub::List { query, console }) => list(query.as_deref(), console),
         Some(Sub::Tidy { dry_run }) => tidy(dry_run),
         Some(Sub::Sync(cmd)) => sync::run(cmd),
+        Some(Sub::Update(cmd)) => update::run(cmd),
         Some(Sub::Config(mut cmd)) => match cmd.action.take() {
             Some(action) => cli::run(cmd, action),
             None => {
