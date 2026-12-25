@@ -81,21 +81,22 @@ struct Cli {
 
 #[derive(clap::Subcommand, Debug)]
 enum Sub {
-    /// Add ROMs (or zips) to the library, ~/.emuneko/roms/<console>/<game>/,
-    /// without playing them. A .sav next to a ROM is copied along.
-    /// PlayStation discs (.cue with its .bin tracks, .chd, .pbp, or an .m3u
-    /// listing them) given together are grouped by their `(Disc N)` tags
-    /// into one game each; discs without tags are one game together.
+    /// Add a game (or PlayStation BIOS) to the library,
+    /// ~/.emuneko/roms/<console>/<game>/, without playing it. A .sav next to a
+    /// ROM is copied along. Pass multiple disc files (.cue with its .bin
+    /// tracks, .chd, .pbp) for one multi-disc PlayStation game, or an .m3u
+    /// playlist.
     Load {
-        /// ROM files or zips, or PlayStation disc files.
+        /// ROM file or zip, PlayStation BIOS file, or the disc files of one
+        /// PlayStation game.
         #[arg(required = true, value_name = "ROM")]
         roms: Vec<PathBuf>,
-        /// Which console the ROMs are for, instead of guessing from the
+        /// Which console the ROM is for, instead of guessing from the
         /// extension.
         #[arg(long, value_name = "CONSOLE", value_parser = named::value_parser::<rom::Console>())]
         console: Option<rom::Console>,
-        /// The game's name (its folder and files, and what `play` matches),
-        /// instead of the ROM's file name. Only with a single game.
+        /// The game's name (its folder, and what `play` matches), instead of
+        /// the ROM's file name.
         #[arg(short, long, value_name = "NAME")]
         name: Option<String>,
     },
@@ -579,64 +580,70 @@ fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
     Ok(jobs)
 }
 
-/// `emuneko load`: add each ROM to the library; keeps going past failures.
-/// Disc files that belong together (`(Disc 1)`, `(Disc 2)`) are one game.
+/// `emuneko load`: add one game (or PlayStation BIOS) to the library.
+/// Multiple disc files belonging to the same game count as one game.
 fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> Result<ExitCode> {
-    let jobs = jobs(roms, console)?;
+    let mut jobs = jobs(roms, console)?;
     anyhow::ensure!(
-        name.is_none() || jobs.len() == 1,
-        "--name names one game; load the ROMs one at a time (disc files of one game, like `(Disc 1)` and `(Disc 2)`, count as one) to name each"
+        jobs.len() == 1,
+        "load takes one game at a time (pass multiple files only for the discs of one PlayStation game)"
     );
+    let job = jobs.pop().unwrap();
     let lib = library::Library::open()?;
-    let mut failed = false;
-    for job in &jobs {
-        if let Job::Bios(path) = job {
-            match lib.install_bios(path) {
-                Ok(i) if i.added => println!(
+    if let Job::Bios(path) = job {
+        return match lib.install_bios(&path) {
+            Ok(i) if i.added => {
+                println!(
                     "added the {} PlayStation BIOS in {}",
                     i.bios.describe(),
                     i.path.display()
-                ),
-                Ok(i) => println!(
+                );
+                Ok(ExitCode::SUCCESS)
+            }
+            Ok(i) => {
+                println!(
                     "{}: the {} PlayStation BIOS is already in the library ({})",
                     path.display(),
                     i.bios.describe(),
                     i.path.display()
-                ),
-                Err(e) => {
-                    eprintln!("emuneko: {}: {e:#}", path.display());
-                    failed = true;
-                }
-            }
-            continue;
-        }
-        let done = match job {
-            Job::Bios(_) => unreachable!("handled above"),
-            Job::Rom(path) => rom::load(path, console).and_then(|r| lib.import_as(&r, path, name)),
-            Job::Discs(g) => lib.import_discs(&g.files, name, &g.name),
-        };
-        let path = job.label();
-        match done {
-            Ok(i) if i.added => {
-                println!(
-                    "added {} ({}) in {}",
-                    i.game.name,
-                    i.game.console.dir_name(),
-                    i.game.dir.display()
                 );
-                if let Job::Discs(g) = job
-                    && g.files.len() > 1
-                {
-                    println!("  {} discs, in this order:", g.files.len());
-                    for f in &g.files {
-                        println!("    {}", f.display());
-                    }
-                }
-                if let Some(s) = i.copied_save {
-                    println!("  with its save, copied from {}", s.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(e) => {
+                eprintln!("emuneko: {}: {e:#}", path.display());
+                Ok(ExitCode::FAILURE)
+            }
+        };
+    }
+    let done = match &job {
+        Job::Bios(_) => unreachable!("handled above"),
+        Job::Rom(path) => rom::load(path, console).and_then(|r| lib.import_as(&r, path, name)),
+        Job::Discs(g) => lib.import_discs(&g.files, name, &g.name),
+    };
+    let path = job.label();
+    match done {
+        Ok(i) if i.added => {
+            println!(
+                "added {} ({}) in {}",
+                i.game.name,
+                i.game.console.dir_name(),
+                i.game.dir.display()
+            );
+            if let Job::Discs(g) = &job
+                && g.files.len() > 1
+            {
+                println!("  {} discs, in this order:", g.files.len());
+                for f in &g.files {
+                    println!("    {}", f.display());
                 }
             }
-            Ok(i) => println!(
+            if let Some(s) = i.copied_save {
+                println!("  with its save, copied from {}", s.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(i) => {
+            println!(
                 "{path}: already in the library as {} ({}){}",
                 i.game.name,
                 i.game.console.dir_name(),
@@ -645,18 +652,14 @@ fn load(roms: &[PathBuf], console: Option<rom::Console>, name: Option<&str>) -> 
                 } else {
                     ""
                 }
-            ),
-            Err(e) => {
-                eprintln!("emuneko: {path}: {e:#}");
-                failed = true;
-            }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            eprintln!("emuneko: {path}: {e:#}");
+            Ok(ExitCode::FAILURE)
         }
     }
-    Ok(if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
 }
 
 /// `emuneko list [CONSOLE | NAME]`: one line per game: console, name,
