@@ -9,7 +9,7 @@ with audio via `cpal`.
 
 ![emuneko running in kitty](assets/screenshot.png)
 
-<sub>[Goodboy Galaxy](https://goodboygalaxy.com/) for the GBA</sub>
+<p align="center"><sub><a href="https://goodboygalaxy.com/">Goodboy Galaxy</a> for the GBA</sub></p>
 
 ## Installation
 
