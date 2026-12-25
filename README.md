@@ -1,11 +1,13 @@
 <h1 align="center">
-  <img src="web/logo.svg" width="128" height="128" alt="">
+  <img src="assets/logo.svg" width="128" height="128" alt="">
   <br>emuneko
 </h1>
 
 An emulator frontend that lives entirely in the terminal, relying
 on `kitty`'s [graphics](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and [keyboard](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) protocols,
 with audio via `cpal`.
+
+![emuneko running in kitty](assets/screenshot.png)
 
 ## Installation
 

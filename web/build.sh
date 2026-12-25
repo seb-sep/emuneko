@@ -7,5 +7,5 @@ cargo build -p emuneko-web --release --target wasm32-unknown-unknown
 rm -rf dist
 wasm-bindgen --target web --no-typescript --out-dir dist/pkg \
     ../target/wasm32-unknown-unknown/release/emuneko_web.wasm
-cp index.html logo.svg dist/
+cp index.html ../assets/logo.svg dist/
 echo "built web/dist"
