@@ -40,13 +40,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-${{ matrix.os }}-${{ hashFiles('Cargo.lock', '.gitmodules') }}
+          shared-key: "emuneko-${{ matrix.os }}-${{ hashFiles('.gitmodules') }}"
+          cache-all-crates: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Test
         run: cargo test --workspace --locked
