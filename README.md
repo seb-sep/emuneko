@@ -9,6 +9,8 @@ with audio via `cpal`.
 
 ![emuneko running in kitty](assets/screenshot.png)
 
+<sub>[Goodboy Galaxy](https://goodboygalaxy.com/) for the GBA</sub>
+
 ## Installation
 
 Install ARM macOS and x86_64 Linux binaries from GitHub Releases:
