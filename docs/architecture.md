@@ -111,10 +111,6 @@ with half-block and kitty graphics output.
 
 ## Kitty graphics
 
-![kitty graphics renderer, shm, 4x pre-upscale](kitty-shm.png)
-
-<sub>Nova the Squirrel in a real kitty 0.42 window (`--renderer kitty`, shm, 4× pre-upscale).</sub>
-
 `src/graphics/kitty.rs`. With `--renderer auto`, startup sends the graphics
 query action (`a=q`, once with `t=d` and once with `t=s` pointing at a 1×1 shm
 object) plus `CSI 16 t` (only if `TIOCGWINSZ` has no pixel size), followed by a

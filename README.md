@@ -8,10 +8,6 @@ with Unicode half-block characters, or with real pixels via the
 [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/),
 with audio via `cpal`.
 
-![gameplay at 1:1](docs/gameplay-1x.png)
-
-<sub>Nova the Squirrel (GPL-3.0 homebrew) at 1:1 — 256×112 cells, rendered from actual ANSI output.</sub>
-
 ## Installation
 
 Prebuilt binaries are published on
