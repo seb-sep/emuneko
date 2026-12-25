@@ -1,4 +1,7 @@
-# <img src="web/logo.svg" width="64" height="64" align="middle" alt=""> emuneko
+<h1 align="center">
+  <img src="web/logo.svg" width="128" height="128" alt="">
+  <br>emuneko
+</h1>
 
 A multi-console retro emulator frontend that renders directly in the terminal
 with Unicode half-block characters, or with real pixels via the
@@ -117,19 +120,3 @@ Prebuilt releases are cut manually via `.github/workflows/release.yml`
 - [docs/sync.md](docs/sync.md) — S3 / Cloudflare R2 library sync and credentials
 - [docs/architecture.md](docs/architecture.md) — workspace layout, `Core` trait, half-block & kitty graphics renderers, audio pacing, tests, and benchmarks
 - [docs/gba-test-roms.md](docs/gba-test-roms.md) — writing homebrew GBA test ROMs
-
-## Licenses
-
-emuneko's own code is licensed under the [MIT License](LICENSE). Default release
-binaries statically link GPL-3.0 emulator cores (`jgenesis`, `melonDS`, and
-`Beetle PSX`), so combined default binaries are distributed under the terms of
-the **GNU General Public License v3.0 (GPL-3.0-only)** as a whole.
-
-Upstream emulator cores:
-
-- **NES** — [tetanes-core](https://github.com/lukexor/tetanes) (MIT / Apache-2.0)
-- **GBA** — [mGBA](https://github.com/mgba-emu/mgba) 0.10.5 (MPL-2.0; unmodified submodule `crates/mgba-sys/mgba`)
-- **SNES & Sega Genesis / Mega Drive** — [jgenesis](https://github.com/jsgroth/jgenesis) `v0.15.1` (GPL-3.0-only)
-- **PlayStation** — [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) (GPL-2.0-or-later; unmodified submodule `crates/beetle-psx-sys/beetle-psx`)
-- **Nintendo DS** — [melonDS](https://github.com/melonDS-emu/melonDS) (GPL-3.0-or-later; unmodified submodule `crates/melonds-sys/melonds`)
-- **Optional legacy SNES backend (`snes9x`, off by default)** — [Snes9x](https://github.com/snes9xgit/snes9x) 1.63 (non-commercial license, incompatible with GPL distribution; excluded from default and release builds)
