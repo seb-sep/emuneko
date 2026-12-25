@@ -112,7 +112,7 @@ fn library_load_play_list_round_trip() {
             &[],
         );
         assert!(
-            err.contains("save SRAM 2K") && !err.contains("not kept"),
+            err.contains("save battery RAM 2K") && !err.contains("not kept"),
             "{err}"
         );
         assert_eq!(halves(&png), (BLUE, COLORS[boot & 3]), "boot {boot}");
@@ -125,23 +125,27 @@ fn library_load_play_list_round_trip() {
 }
 
 #[test]
-fn copier_header_smc_with_save_override() {
+fn copier_header_smc_persists_save() {
     let dir = tmpdir("smc");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
     let smc = dir.join("count.smc");
     let mut data = vec![0u8; 512];
     data.extend(std::fs::read(rom()).unwrap());
     std::fs::write(&smc, data).unwrap();
-    let sav = dir.join("custom.srm");
+    let (ok, _, err) = emuneko(&home, &["load", smc.to_str().unwrap()]);
+    assert!(ok, "{err}");
     for want in &COLORS[1..=2] {
         let png = dir.join("a.png");
         let err = dump_with(
-            Command::new(EXE).arg(&smc),
+            Command::new(EXE).env("HOME", &home).args(["play", "count"]),
             &png,
-            &["--save", sav.to_str().unwrap()],
+            &[],
         );
-        assert!(err.contains("save SRAM 2K"), "{err}");
+        assert!(err.contains("save battery RAM 2K"), "{err}");
         assert_eq!(halves(&png), (BLUE, *want));
     }
+    let sav = home.join(".emuneko/roms/snes/count/save.sav");
     assert_eq!(&std::fs::read(&sav).unwrap()[..2], &[2, 0xA5]);
 }
 
@@ -161,16 +165,4 @@ fn audio_and_kitty_report() {
     // 60 frames at ~60.1 fps is ~0.998 s.
     let frames = u32::from_le_bytes(d[40..44].try_into().unwrap()) / 4;
     assert!((47_000..48_500).contains(&frames), "{frames}");
-}
-
-#[test]
-fn bad_options_are_clear() {
-    let out = Command::new(EXE)
-        .arg(rom())
-        .args(["--dump", "1", "--ntsc"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("NTSC filter only applies to NES"), "{err}");
 }

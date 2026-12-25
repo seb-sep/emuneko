@@ -181,19 +181,25 @@ fn a_rom_file_plays_detached() {
 }
 
 #[test]
-fn flash128_banks_and_save_override() {
+fn flash128_banks_persist() {
     let dir = tmpdir("128");
-    let sav = dir.join("custom.sav");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (ok, _, err) = emuneko(&home, &["load", rom("flashcount_128k.gba").to_str().unwrap()]);
+    assert!(ok, "{err}");
     let png = dir.join("a.png");
     for boot in 0..2 {
-        dump(
-            &rom("flashcount_128k.gba"),
+        dump_with(
+            Command::new(EXE)
+                .env("HOME", &home)
+                .args(["play", "flashcount_128k"]),
             &png,
-            &["--save", sav.to_str().unwrap()],
+            &[],
         );
         assert_eq!(bars(&png, 40, green), boot);
         assert_eq!(bars(&png, 120, yellow), boot);
     }
+    let sav = home.join(".emuneko/roms/gba/flashcount_128k/save.sav");
     let data = std::fs::read(&sav).unwrap();
     assert_eq!(data.len(), 128 * 1024);
     assert_eq!((data[0], data[0x10000]), (2, 2));
@@ -208,12 +214,7 @@ fn wav_dump_is_stereo_48k() {
     let err = dump(
         &rom("flashcount_64k.gba"),
         &dir.join("a.png"),
-        &[
-            "--save",
-            dir.join("a.sav").to_str().unwrap(),
-            "--dump-wav",
-            wav.to_str().unwrap(),
-        ],
+        &["--dump-wav", wav.to_str().unwrap()],
     );
     assert!(err.contains("@ 48000 Hz stereo"), "{err}");
     let d = std::fs::read(&wav).unwrap();
@@ -227,27 +228,19 @@ fn wav_dump_is_stereo_48k() {
 #[test]
 fn bad_files_have_clear_errors() {
     let dir = tmpdir("err");
-    let run = |p: &Path, extra: &[&str]| {
-        let out = Command::new(EXE)
-            .arg(p)
-            .args(["--dump", "1"])
-            .args(extra)
-            .output()
-            .unwrap();
+    let run = |p: &Path| {
+        let out = Command::new(EXE).arg(p).args(["--dump", "1"]).output().unwrap();
         assert!(!out.status.success());
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
     let txt = dir.join("notes.txt");
     std::fs::write(&txt, "hello").unwrap();
-    assert!(run(&txt, &[]).contains("can't tell which console"));
+    assert!(run(&txt).contains("can't tell which console"));
     let fake = dir.join("fake.gba");
     std::fs::write(&fake, vec![0u8; 4096]).unwrap();
-    assert!(run(&fake, &[]).contains("not a GBA ROM"));
+    assert!(run(&fake).contains("not a GBA ROM"));
     assert!(
         !dir.join("fake.sav").exists(),
         "no .sav left behind for a bad ROM"
-    );
-    assert!(
-        run(&rom("flashcount_64k.gba"), &["--ntsc"]).contains("NTSC filter only applies to NES")
     );
 }
