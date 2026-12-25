@@ -1,4 +1,4 @@
-# emuneko
+# <img src="web/logo.svg" width="64" height="64" align="middle" alt=""> emuneko
 
 A multi-console retro emulator frontend that renders directly in the terminal
 with Unicode half-block characters, or with real pixels via the
