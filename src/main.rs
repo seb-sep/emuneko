@@ -550,28 +550,7 @@ impl Job {
 fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
     let mut jobs = Vec::new();
     let mut discs = Vec::new();
-    let mut files = Vec::new();
     for p in roms {
-        // A folder of BIOS images: the ones in it that are.
-        if p.is_dir() && console.is_none() {
-            let mut inside: Vec<PathBuf> = std::fs::read_dir(p)
-                .with_context(|| format!("reading {}", p.display()))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|f| looks_like_bios(f))
-                .collect();
-            inside.sort();
-            anyhow::ensure!(
-                !inside.is_empty(),
-                "{} is a folder, and holds no PlayStation BIOS images (load ROMs and discs \
-                 one by one, or a folder of BIOS images)",
-                p.display()
-            );
-            files.extend(inside);
-        } else {
-            files.push(p.clone());
-        }
-    }
-    for p in &files {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
         let c = console.or(name.as_deref().and_then(rom::Console::from_file_name));
         if console.is_none()
@@ -598,12 +577,6 @@ fn jobs(roms: &[PathBuf], console: Option<rom::Console>) -> Result<Vec<Job>> {
             .map(Job::Discs),
     );
     Ok(jobs)
-}
-
-/// A file that is exactly a BIOS image's size and reads as one.
-fn looks_like_bios(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == ps1_bios::SIZE as u64)
-        && std::fs::read(p).is_ok_and(|d| ps1_bios::identify(&d).is_ok())
 }
 
 /// `emuneko load`: add each ROM to the library; keeps going past failures.
