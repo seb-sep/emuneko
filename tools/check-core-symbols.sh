@@ -18,11 +18,12 @@ target="${1:-target}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# The newest out/ of each core crate (a target dir keeps older builds).
+# The newest out/ with archives for each core crate (a target dir keeps older
+# builds, and newer Cargo nests `<crate>/<hash>/out` instead of `<crate>-<hash>/out`).
 cores=""
 for crate in snes9x-sys beetle-psx-sys libretro-fake; do
-    dir="$(ls -dt "$target"/*/build/"$crate"-*/out 2>/dev/null | head -n 1 || true)"
-    [ -n "$dir" ] && cores="$cores $crate:$dir"
+    a="$(ls -t "$target"/*/build/"$crate"/*/out/*.a "$target"/*/build/"$crate"-*/out/*.a 2>/dev/null | head -n 1 || true)"
+    [ -n "$a" ] && cores="$cores $crate:$(dirname "$a")"
 done
 [ -n "$cores" ] || { echo "no core builds under $target/*/build" >&2; exit 2; }
 
