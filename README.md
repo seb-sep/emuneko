@@ -3,17 +3,13 @@
   <br>emuneko
 </h1>
 
-A multi-console retro emulator frontend that renders directly in the terminal
-with Unicode half-block characters, or with real pixels via the
-[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/),
+An emulator frontend that lives entirely in the terminal, relying
+on `kitty`'s [graphics](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and [keyboard](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) protocols,
 with audio via `cpal`.
 
 ## Installation
 
-Prebuilt binaries are published on
-[GitHub Releases](https://github.com/seb-sep/emuneko/releases) for Apple Silicon
-macOS (`aarch64-apple-darwin`) and x86_64 Linux (`x86_64-unknown-linux-gnu`,
-glibc 2.34+ and `libasound.so.2`):
+Install ARM macOS and x86_64 Linux binaries from GitHub Releases:
 
 ```sh
 curl -fsSL https://github.com/seb-sep/emuneko/releases/latest/download/install.sh | sh
@@ -28,91 +24,59 @@ emuneko update
 emuneko requires a terminal that supports the
 [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
 (kitty, Ghostty, foot, Alacritty 0.13+, WezTerm with
-`enable_kitty_keyboard = true`, etc.).
+`enable_kitty_keyboard = true`, etc.). 
+Terminals without kitty graphics support will fall back to ASCII
+halfblock rendering, you may need to tweak your text size to get this looking good.
 
-## Usage
+## Basic Usage
 
 ```sh
 emuneko                                               # open the interactive launcher
-emuneko load "path/to/Game (USA).zip" game.nes        # import ROMs into ~/.emuneko/roms
-emuneko load -n "Super Mario Bros. 3" smb3.nes        # import with a custom name
-emuneko load disc1.cue disc2.cue disc3.cue -n "FF7"   # import a multi-disc PS1 game
-emuneko load ~/bios/                                  # install PS1 BIOS files
-emuneko play "super mario"                            # play a library game with its save
-emuneko play "super mario" --console snes             # narrow the search to one console
-emuneko play "super mario" -s                         # resume from the latest snapshot
-emuneko play ff7 --disc 2                             # start a multi-disc game on disc 2
+emuneko load -n "Super Mario World" smw.sfc           # import ROM file with name, console autodetects
+emuneko load game.zip -n "Super Mario World"          # zip files also work
+emuneko play "Super Mario World"                      # play a library game with its save
+emuneko play "Super Mario World" --console snes       # narrow the search to one console
+emuneko play "Super Mario World" -s                   # resume from the latest snapshot
 emuneko path/to/game.gba                              # play a file detached (no save kept)
 ```
 
-Other helpful commands: `emuneko list` (`ls`), `emuneko config guide` /
-`emuneko config edit`, `emuneko sync`, and `emuneko tidy`. See
-[docs/usage.md](docs/usage.md) for launcher keys, controls, snapshots,
-configuration, and PlayStation setup.
+See [docs/usage.md](docs/usage.md) for launcher keys, library layout, and snapshots,
+and [docs/controls.md](docs/controls.md) for controls and configuration.
 
-## Changing controls
+## Console Support
 
-Key bindings live in `~/.emuneko/config.toml`, per console:
+- NES via [tetanes-core](https://github.com/lukexor/tetanes)
+- SNES via [jgenesis snes-core](https://github.com/jsgroth/jgenesis)
+- Sega Genesis / Mega Drive via [jgenesis genesis-core](https://github.com/jsgroth/jgenesis)
+- GBA via [mGBA](https://github.com/mgba-emu/mgba)
+- PlayStation via [Beetle PSX](https://github.com/libretro/beetle-psx-libretro)
+  - d-pad support only
+  - see [docs/psx.md](docs/psx.md) for BIOS and multi-disc usage
+- Nintendo DS via [melonDS](https://github.com/melonDS-emu/melonDS)
 
-```toml
-[snes.bind]
-y = "j"
-b = "k"
-x = "u"
-a = "i"
-```
-
-`emuneko config guide` has the steps, every button and key name, and the
-defaults. It's written so a coding agent can do this for you: ask it to run that
-command and set up the controls you want.
-
-## Game support
-
-| Console | Feature | Extensions | Core | Notes |
-| --- | --- | --- | --- | --- |
-| NES | `nes` | `.nes` (or `.zip`) | [tetanes-core](https://github.com/lukexor/tetanes) | Battery PRG-RAM saves |
-| Game Boy Advance | `gba` | `.gba`, `.agb` (or `.zip`) | [mGBA](https://github.com/mgba-emu/mgba) 0.10.5 | Built-in HLE BIOS; SRAM, Flash, EEPROM, RTC |
-| Super Nintendo | `snes` | `.sfc`, `.smc` (or `.zip`) | [jgenesis](https://github.com/jsgroth/jgenesis) `snes-core` | Pure Rust; opt-in `snes9x` feature also available |
-| Sega Genesis / Mega Drive | `genesis` | `.md`, `.gen`, `.smd` (or `.zip`) | [jgenesis](https://github.com/jsgroth/jgenesis) `genesis-core` | Pure Rust; battery SRAM saves |
-| PlayStation | `ps1` | `.cue`, `.m3u`, `.chd`, `.pbp` | [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | Requires your own PS1 BIOS; digital pad, multi-disc (`F6`) |
-| Nintendo DS | `nds` | `.nds` (or `.zip`) | [melonDS](https://github.com/melonDS-emu/melonDS) | Dual-screen layout |
-
-No commercial ROMs or BIOS images are included.
-
-## Build from source
+## Build
 
 Requires Rust (2024 edition). All six consoles are enabled by default:
 
 ```sh
-git clone --recursive git@github.com:seb-sep/emuneko.git
+git clone --recursive https://github.com/seb-sep/emuneko.git
 # or, in an existing clone:
 git submodule update --init
 cargo build --release
 ```
 
-Native build dependencies by feature:
+Each console's support is gated behind a specific Cargo flag.
+Some of them need extra dependencies:
 
 - `nes`, `snes`, `genesis` — pure Rust only (no C toolchain needed).
 - `gba` — `cmake` (3.5+), a C compiler, and `libclang` (`libclang-dev` on Debian/Ubuntu).
 - `ps1` — a C compiler and `libclang`.
 - `nds` — `cmake` and a C++17 compiler.
 - `snes9x` (off by default) — a C++17 compiler and `libclang`.
+Linux source builds also need `libasound2-dev` and `pkg-config` for `cpal` audio support.
 
 To build a subset of consoles (for example, pure-Rust consoles only):
 
 ```sh
-cargo build --release -p emuneko --no-default-features --features nes,snes,genesis
+cargo build --release --no-default-features --features nes,snes,genesis
 ```
-
-(`-p emuneko` avoids cargo unifying features across the workspace.)
-
-Prebuilt releases are cut manually via `.github/workflows/release.yml`
-(`workflow_dispatch`).
-
-## Documentation
-
-- [docs/usage.md](docs/usage.md) — launcher, library layout, snapshots, PlayStation setup, input, and configuration
-- [docs/saves.md](docs/saves.md) — battery save internals per console
-- [docs/sync.md](docs/sync.md) — S3 / Cloudflare R2 library sync and credentials
-- [docs/architecture.md](docs/architecture.md) — workspace layout, `Core` trait, half-block & kitty graphics renderers, audio pacing, tests, and benchmarks
-- [docs/gba-test-roms.md](docs/gba-test-roms.md) — writing homebrew GBA test ROMs

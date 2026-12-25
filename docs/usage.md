@@ -1,4 +1,4 @@
-# Usage, Input, and Configuration
+# Usage
 
 ## Launcher
 
@@ -25,7 +25,7 @@ config's bindings are for playing.
 
 ## Library
 
-`emuneko load ROM...` sets games up in `~/.emuneko/roms`: one folder per game,
+`emuneko load ROM` sets a game up in `~/.emuneko/roms`: one folder per game,
 per console. The folder's name is the game's name; the files in it have fixed
 names: the ROM (extracted, if it came in a zip), its battery save, and
 `game.toml`:
@@ -50,7 +50,7 @@ folder.
   for a zip), since iNES headers carry no title and No-Intro style names are the
   best around. `/`, `\` and `:` become `-`. A different ROM with a name that's
   taken gets `Name (2)`. `emuneko load -n NAME ROM` (`--name`) picks the name
-  instead (one ROM at a time; an error if another game already has it).
+  instead (an error if another game already has it).
 - **Loading the same ROM again** (same console, CRC32, size and bytes, from
   anywhere, under any name) says it's already there and changes nothing.
 - **An existing save** next to the source (`Game.zip` → `Game.sav`) is copied
@@ -131,145 +131,3 @@ Top-level CLI flags:
 
 `emuneko play` additionally accepts `--console <nes|gba|snes|genesis|ps1|nds>`
 to narrow a game search and `-s [<TIME>]` to boot from a snapshot.
-
-## PlayStation
-
-Beetle PSX (software renderer, interpreter CPU) plays discs with the digital pad
-only: no analog sticks, no L3/R3. It is built for games like Final Fantasy VII
-that need nothing more.
-
-The pad, on the same hand-picked keys as the other consoles (`[ps1.bind]`):
-
-| Button | Keys |
-|---|---|
-| D-pad | Arrows / WASD |
-| Cross | Z / J |
-| Circle | X / K |
-| Square | U |
-| Triangle | I |
-| L1 | Y / C |
-| R1 | O / V |
-| L2 | 7 / F |
-| R2 | 9 / G |
-| Start | Enter |
-| Select | Space / Backspace / Shift |
-
-**BIOS.** Not included, and not optional: the console won't boot without one.
-`emuneko load FILE_OR_FOLDER` installs any argument that is exactly 512 KiB
-without a ROM extension (or each such file in a folder) into
-`~/.emuneko/roms/ps1/bios/`, named by the version in its header
-(`psx-v3.0-na-19961118.bin`); nothing is overwritten, and a refused file says
-why. `emuneko list` shows the BIOS installed per region. Each game boots with
-the best BIOS of the region the core asks for (v3.0 first, then the newest); a
-missing one is an error naming the region and what you have. The boot animation
-plays; emuneko doesn't skip it.
-
-**Discs.** `.cue` (with its `.bin` files), `.chd`, `.pbp` and `.m3u` playlists.
-`emuneko load` takes several `.cue`s as one multi-disc game (or a playlist),
-keeps them in the game's folder and writes a `rom.m3u` in disc order; library
-discovery stays read-only, and `emuneko tidy` is the only cleanup. A game passed
-by path (`emuneko game.cue`) is played detached, like a ROM.
-
-**Changing discs.** `F6` (`next_disc` under `[commands]`) opens the tray, and
-half a second later closes it on the next disc, wrapping around; the status line
-shows `disc 2/3`. `--disc N` starts on disc N (from 1) and is ignored when
-restoring a snapshot, since the snapshot holds its own disc.
-
-**Saves.** Memory card 1 is the game's save (`save.sav`, as for the other
-consoles, `memory card` in the status line); card 2 is off. Snapshots carry the
-disc in the drive, the card and everything else.
-
-The libretro layer, option table and test notes are in
-[plans/ps1-beetle-psx.md](plans/ps1-beetle-psx.md). Set
-`EMUNEKO_PS1_BIOS=path/to/bios.bin` to run the BIOS-dependent core tests.
-
-## Input
-
-emuneko requires the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
-for real press/release events, and exits with an explanation if the terminal
-doesn't answer its support query (`CSI ? u`). Supported by kitty, Ghostty, foot,
-Alacritty (0.13+), WezTerm (with `enable_kitty_keyboard = true`) and others.
-
-There is no TUI library: `src/term.rs` handles raw mode, the alternate screen,
-window size and a single startup probe (graphics queries, `CSI ? u`, then a DA1
-sentinel), and `src/input/kitty.rs` decodes kitty key events into emuneko's own
-types.
-
-- **Flags** 1 | 2 | 4 | 8 (`CSI > 15 u`): disambiguate, report
-  press/repeat/release, report alternate keys, report every key (including
-  Enter/Tab/Backspace and bare modifiers) as an escape code. Popped on exit
-  (before leaving the alternate screen, since kitty keeps one flag stack per
-  screen).
-- **Physical keys**: bindings use the *base layout key* (the key's position on a
-  US layout) when the terminal sends one, so WASD and Z/X keep their shape on
-  AZERTY, Dvorak, etc. Without it, the key code is used.
-- **Edges only**: the decoder emits key down/up; key repeat is dropped.
-- **Per-frame sampling** (`src/input/mod.rs`): a button counts as pressed for a
-  frame if its key is held, or was pressed since the previous frame, so a tap
-  shorter than one frame still reaches the game.
-
-Physical keys are tracked rather than buttons, so holding Right + D and
-releasing one keeps the D-pad held. Focus-change reporting is enabled, and
-losing focus clears all held keys (release events for keys let go in another
-window never arrive). Hotkeys never reach the pad. The status line shows the
-held buttons.
-
-| Button | NES and GBA | SNES |
-|---|---|---|
-| D-pad | Arrows / WASD | Arrows / WASD |
-| A | X / K | X / K |
-| B | Z / J | Z / J |
-| X | | I |
-| Y | | U |
-| L | U / C (GBA) | Y / C |
-| R | I / V (GBA) | O / V |
-| Start | Enter | Enter |
-| Select | Space / Backspace / Shift | Space / Backspace / Shift |
-
-`P` pause (shows the controls overlay) · `R` reset · `fast_forward` (no default
-key) hold for 4x speed · `Tab` toggle stats line · `T` take a snapshot · `F6`
-next disc · `Q` / `Esc` / `Ctrl-C` quit (press again to confirm).
-
-Run `emuneko config guide` for the full default bindings of every console
-(including Genesis, PS1, and NDS).
-
-To debug a lost or stuck button, `EMUNEKO_INPUT_LOG=/tmp/input.log emuneko ...`
-logs every read from the terminal (the raw bytes and the key events decoded from
-them) and every change in the pad the game sees, with times and frame numbers.
-
-## Configuration
-
-Settings are read from `~/.emuneko/config.toml` (or `--config PATH`). With no
-file, everything has its built-in default. The file is TOML and every entry is
-optional.
-
-[`config.example.toml`](../config.example.toml) is the full default file, with
-comments; `emuneko config init` writes exactly that to `~/.emuneko/config.toml`
-(a unit test keeps the two identical). The `config` subcommands:
-
-```sh
-emuneko config init [--force]     # write the default config; never overwrites without --force
-emuneko config validate           # check it; prints "OK: PATH" or every error with its line, exits 1 on error
-emuneko config show               # the file merged over the defaults, as TOML marking each value's source
-emuneko config guide              # every section, key, value and default, key names and the rules
-emuneko config edit               # open it in $VISUAL / $EDITOR / vi (creating the defaults first), then validate it
-```
-
-Each takes `--config PATH` to use another file. `validate` checks everything a
-run would, for every console at once: TOML syntax, unknown sections, keys,
-commands, buttons and key names, duplicate keys, and graphics values. With no
-file it says the defaults are in use, which is valid. `edit` runs the editor
-through `sh`, as git does, so `EDITOR="code --wait"` works; once the editor
-exits it validates the file and exits 1 if it's broken. `show` prints valid TOML
-that can be copied into a config: values from the file are marked
-`# from file, line N`, the rest `# default`; a default that lost keys to another
-binding says which and where. A ROM file literally named `config` runs with
-`emuneko ./config`.
-
-A binding is a single physical key, named by its unshifted US-layout character
-(`x`, `1`, `/`, `space`) or by name (`enter`, `up`, `f5`, `kp0`, `leftshift`, or
-`shift` for either side); web `KeyboardEvent.code` names like `KeyX` and
-`ArrowUp` work too. There are no modifier combos. Setting a command or button
-replaces its defaults, and keys you assign are removed from the defaults you
-didn't touch. Otherwise a key bound twice is an error naming both lines. Ctrl-C
-always quits.
