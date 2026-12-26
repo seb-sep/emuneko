@@ -35,8 +35,9 @@ pub use samples::{AudioFormat, Channels, Samples};
 /// consumers take it from each [`Frame`].
 #[derive(Clone, Copy, Debug)]
 pub struct VideoSpec {
-    /// The part of the frame normally shown (e.g. without NES overscan).
-    pub visible: Rect,
+    /// The part of the frame normally shown (e.g. without NES overscan), or
+    /// `None` to show each frame whole regardless of resolution changes.
+    pub visible: Option<Rect>,
     /// Frames per second.
     pub frame_rate: f64,
     /// Pixels are always square (e.g. handheld LCDs like NDS's 512x192 or
@@ -54,10 +55,11 @@ pub struct Pointer {
 
 impl VideoSpec {
     /// The part of `frame` normally shown ([`visible`](Self::visible)), or
-    /// the whole frame if the core changed resolution and the rect no
-    /// longer fits.
+    /// the whole frame if no crop is configured or the rect no longer fits.
     pub fn crop<'a>(&self, frame: Frame<'a>) -> Frame<'a> {
-        frame.crop(self.visible).unwrap_or(frame)
+        self.visible
+            .and_then(|r| frame.crop(r).ok())
+            .unwrap_or(frame)
     }
 }
 

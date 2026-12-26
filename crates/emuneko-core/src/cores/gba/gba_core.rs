@@ -14,7 +14,7 @@ use super::clib;
 use super::GbaButton;
 use super::save_type::{SaveType, Source, decide};
 use super::vfile::SaveFile;
-use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec};
+use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Samples, VideoSpec};
 use crate::named::Named;
 use crate::pad::PadState;
 use crate::saves::{Battery, SaveInfo};
@@ -442,12 +442,7 @@ impl Core for GbaCore {
 
     fn video(&self) -> VideoSpec {
         VideoSpec {
-            visible: Rect {
-                x: 0,
-                y: 0,
-                w: WIDTH,
-                h: HEIGHT,
-            },
+            visible: None,
             frame_rate: FPS,
             square_pixels: true,
         }

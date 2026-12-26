@@ -12,9 +12,7 @@ use std::ptr;
 use anyhow::{Result, bail, ensure};
 
 use super::NdsButton;
-use crate::cores::{
-    AudioFormat, Channels, Core, Frame, FrameOutput, Pointer, Rect, Samples, VideoSpec,
-};
+use crate::cores::{AudioFormat, Channels, Core, Frame, FrameOutput, Pointer, Samples, VideoSpec};
 use crate::pad::PadState;
 use crate::saves::{Battery, SaveInfo, Settle};
 
@@ -283,14 +281,7 @@ impl Core for NdsCore {
 
     fn video(&self) -> VideoSpec {
         VideoSpec {
-            // Larger than any layout so `VideoSpec::crop` keeps every layout
-            // whole without cropping.
-            visible: Rect {
-                x: 0,
-                y: 0,
-                w: SCREEN_W * 2,
-                h: SCREEN_H * 2,
-            },
+            visible: None,
             frame_rate: FRAME_RATE,
             square_pixels: true,
         }

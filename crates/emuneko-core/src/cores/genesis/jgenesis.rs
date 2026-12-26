@@ -17,7 +17,7 @@ use jgenesis_common::frontend::{
 
 use super::GenesisButton;
 use crate::cores::{
-    AudioFormat, BYTES_PER_PIXEL, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec,
+    AudioFormat, BYTES_PER_PIXEL, Channels, Core, Frame, FrameOutput, Samples, VideoSpec,
 };
 use crate::pad::PadState;
 use crate::saves::{Battery, SaveInfo};
@@ -234,12 +234,7 @@ impl Core for GenesisCore {
 
     fn video(&self) -> VideoSpec {
         VideoSpec {
-            visible: Rect {
-                x: 0,
-                y: 0,
-                w: self.frame.width,
-                h: self.frame.height,
-            },
+            visible: None,
             frame_rate: self.frame.fps,
             square_pixels: false,
         }
@@ -367,5 +362,20 @@ mod tests {
         let after = core.step(PadState::default()).unwrap();
         assert_eq!(after.video.width(), 256);
         assert_eq!(after.video.height(), 224);
+    }
+
+    #[test]
+    fn h40_mode_switch_is_not_cropped_by_startup_video_spec() {
+        let mut rom = minimal_genesis_rom();
+        // 68000: `move.w #$8C81, ($00C00004).l` (VDP reg 12 = 0x81 -> H40 320px),
+        // then `bra.s -2`.
+        let code: [u8; 10] = [0x33, 0xFC, 0x8C, 0x81, 0x00, 0xC0, 0x00, 0x04, 0x60, 0xFE];
+        rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+
+        let mut core = GenesisCore::load(rom, Battery::open(Detached).unwrap()).unwrap();
+        let spec = core.video();
+        let out = core.step(PadState::default()).unwrap();
+        let shown = spec.crop(out.video);
+        assert_eq!((shown.width(), shown.height()), (320, 224));
     }
 }

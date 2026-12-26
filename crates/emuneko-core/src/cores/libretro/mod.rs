@@ -36,9 +36,7 @@ use std::thread::{self, ThreadId};
 use anyhow::{Result, bail, ensure};
 use libretro_sys as r;
 
-use crate::cores::{
-    AudioFormat, Channels, Core, Discs, Frame, FrameOutput, Rect, Samples, VideoSpec,
-};
+use crate::cores::{AudioFormat, Channels, Core, Discs, Frame, FrameOutput, Samples, VideoSpec};
 use crate::named::Named;
 use crate::pad::{PadButton, PadState};
 use crate::saves::{Battery, SaveInfo, Settle};
@@ -60,7 +58,7 @@ pub trait LibretroCore: 'static {
     /// is refused, and the core picks another.
     const PIXEL_FORMATS: &'static [u32];
     /// The largest frame the core sends (anything over twice that is
-    /// dropped); also the size of the [`visible`](Self::visible) rect.
+    /// dropped).
     const MAX_SIZE: (usize, usize);
     /// The core's options (`GET_VARIABLE` answers: key, value); a key not
     /// listed gets the core's own default.
@@ -82,17 +80,6 @@ pub trait LibretroCore: 'static {
     fn version() -> String;
     /// What the status line calls a save of `size` bytes ("SRAM 2K").
     fn save_label(size: usize) -> String;
-    /// The part of a frame normally shown. A rect as big as the largest
-    /// frame makes `VideoSpec::crop` keep each frame whole, whatever its
-    /// size.
-    fn visible() -> Rect {
-        Rect {
-            x: 0,
-            y: 0,
-            w: Self::MAX_SIZE.0,
-            h: Self::MAX_SIZE.1,
-        }
-    }
 }
 
 /// Frames the tray stays open when swapping discs (half a second).
@@ -501,7 +488,7 @@ impl<K: LibretroCore> Core for LibretroFrontend<K> {
 
     fn video(&self) -> VideoSpec {
         VideoSpec {
-            visible: K::visible(),
+            visible: None,
             frame_rate: self.shared().fps,
             square_pixels: false,
         }

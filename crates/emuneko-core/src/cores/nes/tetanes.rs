@@ -125,12 +125,12 @@ impl Core for TetanesCore {
     fn video(&self) -> VideoSpec {
         VideoSpec {
             // Most TVs hid the top and bottom 8 scanlines.
-            visible: Rect {
+            visible: Some(Rect {
                 x: 0,
                 y: 8,
                 w: WIDTH,
                 h: HEIGHT - 16,
-            },
+            }),
             frame_rate: FPS,
             square_pixels: false,
         }

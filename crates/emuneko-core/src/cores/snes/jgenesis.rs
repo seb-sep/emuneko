@@ -14,7 +14,7 @@ use snes_core::input::{SnesController, SnesInputs};
 
 use super::SnesButton;
 use crate::cores::{
-    AudioFormat, BYTES_PER_PIXEL, Channels, Core, Frame, FrameOutput, Rect, Samples, VideoSpec,
+    AudioFormat, BYTES_PER_PIXEL, Channels, Core, Frame, FrameOutput, Samples, VideoSpec,
 };
 use crate::pad::PadState;
 use crate::saves::{Battery, SaveInfo};
@@ -219,12 +219,7 @@ impl Core for SnesCore {
 
     fn video(&self) -> VideoSpec {
         VideoSpec {
-            visible: Rect {
-                x: 0,
-                y: 0,
-                w: self.frame.width,
-                h: self.frame.height,
-            },
+            visible: None,
             frame_rate: self.frame.fps,
             square_pixels: false,
         }
